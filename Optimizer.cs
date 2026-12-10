@@ -10,11 +10,13 @@ using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
@@ -91,9 +93,19 @@ namespace DerrtyOptimizer
         }
     }
 
+    class GpuAdapterInfo
+    {
+        public string Name;
+        public string DriverVersion;
+        public int Width;
+        public int Height;
+        public int RefreshRate;
+        public bool IsPci;
+    }
+
     class Program
     {
-        const string VERSION = "0.6v";
+        const string VERSION = "0.7v";
         const int BOX_INNER = 74;
         const int COL_LEFT = 36;
         const int COL_RIGHT = 37;
@@ -120,6 +132,8 @@ namespace DerrtyOptimizer
         static readonly string ExePowerShell = Path.Combine(SystemDir, @"WindowsPowerShell\v1.0\powershell.exe");
 
         static bool IsLaptop = false;
+        static bool DetectedLaptop = false;
+        static bool ForceDesktopOverride = false;
         static bool HasModernStandby = false;
         static ConsoleColor Accent = ConsoleColor.Cyan;
         static ConsoleColor SubAccent = ConsoleColor.DarkCyan;
@@ -202,11 +216,83 @@ namespace DerrtyOptimizer
             new RegSpec(RegistryHive.CurrentUser,  REG_CDM,     "SystemPaneSuggestionsEnabled")
         };
 
+        const uint POWER_ATTRIBUTE_HIDE      = 0x00000001u;
+        const uint GENERIC_READ              = 0x80000000u;
+        const uint FILE_SHARE_READ           = 0x00000001u;
+        const uint FILE_SHARE_WRITE          = 0x00000002u;
+        const uint FILE_SHARE_DELETE         = 0x00000004u;
+        const uint OPEN_EXISTING             = 3u;
+        const uint FILE_FLAG_NO_BUFFERING    = 0x20000000u;
+        const uint FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000u;
+        const uint MEM_COMMIT                = 0x00001000u;
+        const uint MEM_RESERVE               = 0x00002000u;
+        const uint MEM_RELEASE               = 0x00008000u;
+        const uint PAGE_READWRITE            = 0x04u;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SYSTEM_POWER_STATUS
+        {
+            public byte ACLineStatus;
+            public byte BatteryFlag;
+            public byte BatteryLifePercent;
+            public byte SystemStatusFlag;
+            public uint BatteryLifeTime;
+            public uint BatteryFullLifeTime;
+        }
+
         [DllImport("kernel32.dll")]
         static extern uint GetOEMCP();
 
         [DllImport("kernel32.dll")]
         static extern IntPtr LocalFree(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern SafeFileHandle CreateFile(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool ReadFile(
+            SafeFileHandle hFile,
+            IntPtr lpBuffer,
+            uint nNumberOfBytesToRead,
+            out uint lpNumberOfBytesRead,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr VirtualAlloc(IntPtr lpAddress, UIntPtr dwSize, uint flAllocationType, uint flProtect);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool VirtualFree(IntPtr lpAddress, UIntPtr dwSize, uint dwFreeType);
 
         [DllImport("powrprof.dll")]
         static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
@@ -223,6 +309,12 @@ namespace DerrtyOptimizer
         [DllImport("powrprof.dll")]
         static extern uint PowerWriteACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, uint AcValueIndex);
 
+        [DllImport("powrprof.dll")]
+        static extern uint PowerReadSettingAttributes(ref Guid SubGroupGuid, ref Guid PowerSettingGuid);
+
+        [DllImport("powrprof.dll")]
+        static extern uint PowerWriteSettingAttributes(ref Guid SubGroupGuid, ref Guid PowerSettingGuid, uint Attributes);
+
         [DllImport("powrprof.dll", CharSet = CharSet.Unicode)]
         static extern uint PowerReadFriendlyName(IntPtr RootPowerKey, ref Guid SchemeGuid, IntPtr SubGroupOfPowerSettingsGuid, IntPtr PowerSettingGuid, byte[] Buffer, ref uint BufferSize);
 
@@ -232,7 +324,6 @@ namespace DerrtyOptimizer
         static void Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
-            Console.InputEncoding = Encoding.UTF8;
             Console.Title = "Optimizer by DERRTY " + VERSION;
 
             Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e)
@@ -272,6 +363,7 @@ namespace DerrtyOptimizer
             }
 
             LoadQuickHwInfo();
+            DetectedLaptop = DetectLaptop();
             HasModernStandby = DetectModernStandby();
 
             while (true)
@@ -390,21 +482,36 @@ namespace DerrtyOptimizer
 
             try
             {
-                using (ManagementObjectSearcher osS = new ManagementObjectSearcher("SELECT TotalVisibleMemorySize FROM Win32_OperatingSystem"))
-                using (ManagementObjectCollection col = osS.Get())
+                MEMORYSTATUSEX ms = new MEMORYSTATUSEX();
+                ms.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+                if (GlobalMemoryStatusEx(ref ms) && ms.ullTotalPhys > 0)
                 {
-                    foreach (ManagementObject mo in col)
-                    {
-                        using (mo)
-                        {
-                            double gb = Math.Round(Convert.ToDouble(mo["TotalVisibleMemorySize"]) / 1048576.0);
-                            ram = gb.ToString("F0") + " ГБ ОЗУ";
-                            break;
-                        }
-                    }
+                    double gb = Math.Round(ms.ullTotalPhys / 1073741824.0);
+                    ram = gb.ToString("F0") + " ГБ ОЗУ";
                 }
             }
             catch { }
+
+            if (ram.Length == 0)
+            {
+                try
+                {
+                    using (ManagementObjectSearcher osS = new ManagementObjectSearcher("SELECT TotalVisibleMemorySize FROM Win32_OperatingSystem"))
+                    using (ManagementObjectCollection col = osS.Get())
+                    {
+                        foreach (ManagementObject mo in col)
+                        {
+                            using (mo)
+                            {
+                                double gb = Math.Round(Convert.ToDouble(mo["TotalVisibleMemorySize"]) / 1048576.0);
+                                ram = gb.ToString("F0") + " ГБ ОЗУ";
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
 
             List<string> parts = new List<string>();
             if (cpu.Length > 0) parts.Add(cpu);
@@ -414,9 +521,22 @@ namespace DerrtyOptimizer
         }
 
         // ==================== СТАРТОВЫЙ ЭКРАН ====================
+        static bool IsYesInput(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            string s = raw.Trim().ToUpperInvariant();
+            return s == "Y" || s == "YES" || s == "Д" || s == "ДА";
+        }
+
+        static bool IsLaptopProtected()
+        {
+            return IsLaptop || (DetectedLaptop && !ForceDesktopOverride);
+        }
+
         static int SelectDeviceProfile()
         {
-            bool detectedLaptop = DetectLaptop();
+            bool detectedLaptop = DetectedLaptop;
+            ForceDesktopOverride = false;
             Console.Title = "Optimizer by DERRTY " + VERSION;
 
             while (true)
@@ -481,6 +601,23 @@ namespace DerrtyOptimizer
 
                 if (input == "1")
                 {
+                    if (detectedLaptop)
+                    {
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.WriteLine("\n  [!] Система определена как НОУТБУК.");
+                        Console.WriteLine("      Режим DESKTOP снимает защиту сна USB, PCIe ASPM и Fast Startup.");
+                        Console.ResetColor();
+                        Console.Write("  Всё равно открыть режим DESKTOP? [Y/N]: ");
+                        if (!IsYesInput(Console.ReadLine()))
+                        {
+                            continue;
+                        }
+                        ForceDesktopOverride = true;
+                    }
+                    else
+                    {
+                        ForceDesktopOverride = false;
+                    }
                     IsLaptop = false;
                     Accent = ConsoleColor.Magenta;
                     SubAccent = ConsoleColor.DarkMagenta;
@@ -489,6 +626,18 @@ namespace DerrtyOptimizer
                 }
                 if (input == "2")
                 {
+                    if (!detectedLaptop)
+                    {
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.WriteLine("\n  [!] Система определена как настольный ПК.");
+                        Console.ResetColor();
+                        Console.Write("  Всё равно открыть режим LAPTOP? [Y/N]: ");
+                        if (!IsYesInput(Console.ReadLine()))
+                        {
+                            continue;
+                        }
+                    }
+                    ForceDesktopOverride = false;
                     IsLaptop = true;
                     Accent = ConsoleColor.Yellow;
                     SubAccent = ConsoleColor.DarkYellow;
@@ -590,138 +739,345 @@ namespace DerrtyOptimizer
             Console.Clear();
             PrintHeader("ТЕСТ СКОРОСТИ ИНТЕРНЕТА (DOWNLOAD + ПИНГ)");
 
-            Console.WriteLine("  Этап 1/2: Проверка пинга и стабильности (1.1.1.1)...");
-            List<long> pings = new List<long>();
-            int lost = 0;
-            using (Ping pinger = new Ping())
-            {
-                for (int i = 0; i < 6; i++)
-                {
-                    try
-                    {
-                        PingReply rep = pinger.Send("1.1.1.1", 1500);
-                        if (rep.Status == IPStatus.Success) pings.Add(rep.RoundtripTime);
-                        else lost++;
-                    }
-                    catch { lost++; }
-                    Thread.Sleep(100);
-                }
-            }
-
-            long pMin = 0, pMax = 0;
-            double pAvg = 0;
-            if (pings.Count > 0)
-            {
-                pMin = pings[0]; pMax = pings[0]; long pSum = 0;
-                for (int i = 0; i < pings.Count; i++)
-                {
-                    if (pings[i] < pMin) pMin = pings[i];
-                    if (pings[i] > pMax) pMax = pings[i];
-                    pSum += pings[i];
-                }
-                pAvg = (double)pSum / pings.Count;
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.WriteLine(string.Format("  Пинг:  Avg = {0:F1} мс  |  Min = {1} мс  |  Разброс = {2} мс  |  Потерь = {3}/6\n", pAvg, pMin, pMax - pMin, lost));
-                Console.ResetColor();
-            }
-            else
-            {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("  Пинг:  Нет ответа от 1.1.1.1\n");
-                Console.ResetColor();
-            }
-
-            Console.WriteLine("  Этап 2/2: Замер скорости загрузки (до 25 МБ или 8 сек, в память)...");
-
-            string[] names = new string[] { "Selectel (RU)", "Cloudflare CDN", "OVH Europe" };
-            string[] urls = new string[]
-            {
-                "https://speedtest.selectel.ru/100MB",
-                "https://speed.cloudflare.com/__down?bytes=26214400",
-                "https://proof.ovh.net/files/10Mb.dat"
-            };
-
-            const long maxBytes = 25 * 1024 * 1024;
-            const int maxMs = 8000;
-            double mbps = 0;
-            double mbs = 0;
-            string usedServer = "";
-            bool ok = false;
-
-            byte[] buf = new byte[65536];
             BenchCancelled = false;
             BenchRunning = true;
             try
             {
+                Console.WriteLine("  Этап 1/2: Проверка пинга и стабильности (1.1.1.1)...");
+                List<long> pings = new List<long>();
+                int lost = 0;
+                using (Ping pinger = new Ping())
+                {
+                    for (int i = 0; i < 6 && !BenchCancelled; i++)
+                    {
+                        try
+                        {
+                            PingReply rep = pinger.Send("1.1.1.1", 1500);
+                            if (rep.Status == IPStatus.Success) pings.Add(rep.RoundtripTime);
+                            else lost++;
+                        }
+                        catch { lost++; }
+                        if (!BenchCancelled) Thread.Sleep(100);
+                    }
+                }
+
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
+
+                long pMin = 0, pMax = 0;
+                double pAvg = 0;
+                if (pings.Count > 0)
+                {
+                    pMin = pings[0]; pMax = pings[0]; long pSum = 0;
+                    for (int i = 0; i < pings.Count; i++)
+                    {
+                        if (pings[i] < pMin) pMin = pings[i];
+                        if (pings[i] > pMax) pMax = pings[i];
+                        pSum += pings[i];
+                    }
+                    pAvg = (double)pSum / pings.Count;
+                    Console.ForegroundColor = ConsoleColor.Green;
+                    Console.WriteLine(string.Format("  Пинг:  Avg = {0:F1} мс  |  Min = {1} мс  |  Разброс = {2} мс  |  Потерь = {3}/6\n", pAvg, pMin, pMax - pMin, lost));
+                    Console.ResetColor();
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("  Пинг:  Нет ответа от 1.1.1.1\n");
+                    Console.ResetColor();
+                }
+
+                Console.WriteLine("  Этап 2/2: Замер скорости загрузки (4 потока, 8 сек, 1-я сек разгона не учитывается)...");
+
+                if (ServicePointManager.DefaultConnectionLimit < 8)
+                {
+                    ServicePointManager.DefaultConnectionLimit = 8;
+                }
+
+                string[] names = new string[] { "Selectel (RU)", "Cloudflare CDN", "OVH Europe" };
+                string[] urls = new string[]
+                {
+                    "https://speedtest.selectel.ru/100MB",
+                    "https://speed.cloudflare.com/__down?bytes=104857600",
+                    "https://proof.ovh.net/files/100Mb.dat"
+                };
+
+                const int streamCount = 4;
+                const long maxTotalBytes = 400L * 1024 * 1024;
+                const int warmupMs = 1000;
+                const int totalMs = 8000;
+
+                double mbps = 0;
+                double mbs = 0;
+                string usedServer = "";
+                bool ok = false;
+
                 for (int u = 0; u < urls.Length && !ok && !BenchCancelled; u++)
                 {
                     Console.WriteLine("  Подключение к " + names[u] + "...");
-                    long totalRead = 0;
-                    Stopwatch sw = new Stopwatch();
                     bool drewBar = false;
-                    HttpWebRequest activeReq = null;
+                    object reqLock = new object();
+                    HttpWebRequest[] activeReqs = new HttpWebRequest[streamCount];
+                    bool stopFlag = false;
+                    long totalBytes = 0;
+                    long firstByteTick = 0;
+                    long lastByteTick = 0;
+                    int activeWorkers = streamCount;
 
+                    HttpWebResponse resp0 = null;
+                    Uri resolvedUri = null;
                     try
                     {
-                        HttpWebResponse resp = OpenHttpsResponseFollowRedirects(urls[u], 3, out activeReq);
-                        if (resp != null)
+                        resp0 = OpenHttpsResponseFollowRedirects(urls[u], 3, delegate(HttpWebRequest r)
                         {
-                            using (resp)
-                            using (System.Threading.Timer watchdog = new System.Threading.Timer(
-                                delegate(object state) { try { if (activeReq != null) activeReq.Abort(); } catch { } },
-                                null, maxMs + 3500, Timeout.Infinite))
-                            using (Stream st = resp.GetResponseStream())
+                            lock (reqLock)
                             {
-                                sw.Start();
-                                int read;
-                                long lastDraw = 0;
-
-                                while ((read = st.Read(buf, 0, buf.Length)) > 0)
-                                {
-                                    totalRead += read;
-                                    long elapsed = sw.ElapsedMilliseconds;
-                                    if (elapsed - lastDraw >= 120)
-                                    {
-                                        lastDraw = elapsed;
-                                        double curSec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
-                                        double curMbps = (totalRead * 8.0) / (curSec * 1000000.0);
-                                        int pct = (int)Math.Min(100, Math.Max((totalRead * 100) / maxBytes, (elapsed * 100) / maxMs));
-                                        DrawProgressBar(pct, 100, string.Format("{0:F1} Мбит/с ({1:F1} МБ)", curMbps, totalRead / 1048576.0));
-                                        drewBar = true;
-                                    }
-                                    if (totalRead >= maxBytes || elapsed >= maxMs || BenchCancelled)
-                                    {
-                                        try { activeReq.Abort(); } catch { }
-                                        break;
-                                    }
-                                }
-                                sw.Stop();
+                                activeReqs[0] = r;
+                                if (BenchCancelled) { try { r.Abort(); } catch { } }
                             }
-                        }
+                        }, out resolvedUri);
                     }
                     catch (WebException we)
                     {
-                        sw.Stop();
                         if (we.Response != null) { try { we.Response.Close(); } catch { } }
-                        if (activeReq != null) { try { activeReq.Abort(); } catch { } }
                     }
-                    catch
+                    catch { }
+
+                    if (BenchCancelled)
                     {
-                        sw.Stop();
-                        if (activeReq != null) { try { activeReq.Abort(); } catch { } }
+                        if (resp0 != null) { try { resp0.Close(); } catch { } }
+                        break;
                     }
 
-                    if (totalRead > 262144 && sw.Elapsed.TotalSeconds > 0.05)
+                    if (resp0 == null || resolvedUri == null)
                     {
-                        mbs = (totalRead / 1048576.0) / sw.Elapsed.TotalSeconds;
-                        mbps = (totalRead * 8.0) / (sw.Elapsed.TotalSeconds * 1000000.0);
-                        usedServer = names[u];
-                        ok = true;
+                        if (resp0 != null) { try { resp0.Close(); } catch { } }
+                        Console.ForegroundColor = ConsoleColor.DarkGray;
+                        Console.WriteLine("    Сервер недоступен, пробую следующий...");
+                        Console.ResetColor();
+                        continue;
+                    }
+
+                    string workerUrl = resolvedUri.AbsoluteUri;
+                    Thread[] workers = new Thread[streamCount];
+                    int started = 0;
+
+                    using (System.Threading.Timer watchdog = new System.Threading.Timer(delegate(object state)
+                    {
+                        lock (reqLock)
+                        {
+                            stopFlag = true;
+                            for (int k = 0; k < activeReqs.Length; k++)
+                            {
+                                if (activeReqs[k] != null) { try { activeReqs[k].Abort(); } catch { } }
+                            }
+                        }
+                    }, null, totalMs + 4000, Timeout.Infinite))
+                    {
+                        for (int w = 0; w < streamCount; w++)
+                        {
+                            int wid = w;
+                            HttpWebResponse initialResp = (w == 0) ? resp0 : null;
+                            workers[w] = new Thread(delegate()
+                            {
+                                HttpWebResponse myResp = initialResp;
+                                byte[] wBuf = new byte[65536];
+                                try
+                                {
+                                    if (myResp == null)
+                                    {
+                                        bool shouldStop;
+                                        lock (reqLock) { shouldStop = stopFlag || BenchCancelled; }
+                                        if (shouldStop) return;
+
+                                        Uri dummyUri;
+                                        myResp = OpenHttpsResponseFollowRedirects(workerUrl, 2, delegate(HttpWebRequest r)
+                                        {
+                                            lock (reqLock)
+                                            {
+                                                activeReqs[wid] = r;
+                                                if (stopFlag || BenchCancelled) { try { r.Abort(); } catch { } }
+                                            }
+                                        }, out dummyUri);
+                                    }
+
+                                    if (myResp == null) return;
+                                    using (myResp)
+                                    using (Stream st = myResp.GetResponseStream())
+                                    {
+                                        while (!BenchCancelled)
+                                        {
+                                            bool shouldStop;
+                                            lock (reqLock) { shouldStop = stopFlag; }
+                                            if (shouldStop) break;
+
+                                            int read = st.Read(wBuf, 0, wBuf.Length);
+                                            if (read <= 0) break;
+
+                                            long nowTick = Stopwatch.GetTimestamp();
+                                            Interlocked.CompareExchange(ref firstByteTick, nowTick, 0);
+                                            Interlocked.Exchange(ref lastByteTick, nowTick);
+                                            long curTot = Interlocked.Add(ref totalBytes, read);
+                                            if (curTot >= maxTotalBytes)
+                                            {
+                                                lock (reqLock) { stopFlag = true; }
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                catch (WebException we)
+                                {
+                                    if (we.Response != null) { try { we.Response.Close(); } catch { } }
+                                }
+                                catch { }
+                                finally
+                                {
+                                    lock (reqLock) { activeReqs[wid] = null; }
+                                    Interlocked.Decrement(ref activeWorkers);
+                                }
+                            });
+                            workers[w].IsBackground = true;
+                            try
+                            {
+                                workers[w].Start();
+                                if (w == 0) resp0 = null;
+                                started++;
+                            }
+                            catch
+                            {
+                                if (w == 0 && resp0 != null) { try { resp0.Close(); } catch { } resp0 = null; }
+                                Interlocked.Decrement(ref activeWorkers);
+                            }
+                        }
+
+                        bool warmupDone = false;
+                        long warmupBytes = 0;
+                        double warmupSec = 0;
+                        long endBytes = 0;
+                        double endSec = 0;
+                        bool capturedEnd = false;
+                        Stopwatch waitSw = Stopwatch.StartNew();
+
+                        while (Interlocked.CompareExchange(ref activeWorkers, 0, 0) > 0)
+                        {
+                            if (BenchCancelled)
+                            {
+                                lock (reqLock)
+                                {
+                                    stopFlag = true;
+                                    for (int k = 0; k < activeReqs.Length; k++)
+                                    {
+                                        if (activeReqs[k] != null) { try { activeReqs[k].Abort(); } catch { } }
+                                    }
+                                }
+                                break;
+                            }
+
+                            long fTick = Interlocked.Read(ref firstByteTick);
+                            if (fTick > 0)
+                            {
+                                double elapsedSec = (Stopwatch.GetTimestamp() - fTick) / (double)Stopwatch.Frequency;
+                                long curBytes = Interlocked.Read(ref totalBytes);
+
+                                if (!warmupDone && elapsedSec >= (warmupMs / 1000.0))
+                                {
+                                    warmupDone = true;
+                                    warmupBytes = curBytes;
+                                    warmupSec = elapsedSec;
+                                }
+
+                                int pct = (int)Math.Min(100, Math.Max((curBytes * 100L) / maxTotalBytes, (long)((elapsedSec * 100000.0) / totalMs)));
+                                if (!warmupDone)
+                                {
+                                    DrawProgressBar(pct, 100, string.Format("Разгон TCP... ({0:F1} МБ)", curBytes / 1048576.0));
+                                }
+                                else
+                                {
+                                    double sSec = Math.Max(0.1, elapsedSec - warmupSec);
+                                    double sMbps = ((curBytes - warmupBytes) * 8.0) / (sSec * 1000000.0);
+                                    DrawProgressBar(pct, 100, string.Format("{0:F1} Мбит/с ({1:F1} МБ)", sMbps, curBytes / 1048576.0));
+                                }
+                                drewBar = true;
+
+                                if (elapsedSec >= (totalMs / 1000.0) || curBytes >= maxTotalBytes)
+                                {
+                                    endBytes = curBytes;
+                                    endSec = elapsedSec;
+                                    capturedEnd = true;
+                                    lock (reqLock)
+                                    {
+                                        stopFlag = true;
+                                        for (int k = 0; k < activeReqs.Length; k++)
+                                        {
+                                            if (activeReqs[k] != null) { try { activeReqs[k].Abort(); } catch { } }
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                            else if (waitSw.ElapsedMilliseconds >= totalMs)
+                            {
+                                lock (reqLock)
+                                {
+                                    stopFlag = true;
+                                    for (int k = 0; k < activeReqs.Length; k++)
+                                    {
+                                        if (activeReqs[k] != null) { try { activeReqs[k].Abort(); } catch { } }
+                                    }
+                                }
+                                break;
+                            }
+
+                            Thread.Sleep(100);
+                        }
+
+                        for (int w = 0; w < started; w++)
+                        {
+                            try { workers[w].Join(3000); } catch { }
+                        }
+
+                        if (BenchCancelled) break;
+
+                        if (!capturedEnd)
+                        {
+                            endBytes = Interlocked.Read(ref totalBytes);
+                            long fTick = Interlocked.Read(ref firstByteTick);
+                            long lTick = Interlocked.Read(ref lastByteTick);
+                            endSec = (fTick > 0 && lTick > fTick) ? ((lTick - fTick) / (double)Stopwatch.Frequency) : 0;
+                        }
+
+                        long steadyBytes = warmupDone ? (endBytes - warmupBytes) : 0;
+                        double steadySec = warmupDone ? (endSec - warmupSec) : 0;
+
+                        if (warmupDone && steadySec >= 0.5 && steadyBytes > 262144)
+                        {
+                            mbs = (steadyBytes / 1048576.0) / steadySec;
+                            mbps = (steadyBytes * 8.0) / (steadySec * 1000000.0);
+                            usedServer = names[u];
+                            ok = true;
+                        }
+                        else if (endBytes > 262144 && endSec > 0.05)
+                        {
+                            mbs = (endBytes / 1048576.0) / endSec;
+                            mbps = (endBytes * 8.0) / (endSec * 1000000.0);
+                            usedServer = names[u];
+                            ok = true;
+                        }
+                    }
+
+                    if (ok)
+                    {
                         DrawProgressBar(100, 100, "Замер завершён");
                         Console.WriteLine();
                         break;
                     }
-                    else
+                    else if (!BenchCancelled)
                     {
                         if (drewBar) Console.WriteLine();
                         Console.ForegroundColor = ConsoleColor.DarkGray;
@@ -729,67 +1085,77 @@ namespace DerrtyOptimizer
                         Console.ResetColor();
                     }
                 }
+
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n\n  Тест скорости интернета прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
+
+                Console.WriteLine();
+                List<AdviceItem> tips = new List<AdviceItem>();
+                if (ok)
+                {
+                    WriteBoxTop(ConsoleColor.Green);
+                    WriteBoxCenter(string.Format("СКОРОСТЬ ЗАГРУЗКИ:  {0:F1} Мбит/с  ({1:F1} МБ/с)", mbps, mbs), ConsoleColor.Green, ConsoleColor.White);
+                    WriteBoxCenter("Сервер: " + usedServer, ConsoleColor.Green, ConsoleColor.DarkGray);
+                    WriteBoxBottom(ConsoleColor.Green);
+
+                    if (mbps >= 90)
+                        tips.Add(MakeTip("СКОРОСТЬ", ConsoleColor.Green, "Отличный канал — 100+ Мбит/с с запасом хватает для игр, стримов и быстрых скачиваний."));
+                    else if (mbps >= 30)
+                        tips.Add(MakeTip("СКОРОСТЬ", ConsoleColor.Yellow, "Нормальная скорость для игр и видео. Если тариф выше — проверь, не сидит ли ПК на Wi-Fi 2.4 ГГц или на кабеле 100 Мбит."));
+                    else
+                        tips.Add(MakeTip("СКОРОСТЬ", ConsoleColor.Red, "Низкая скорость загрузки. Проверь фоновые скачивания/торренты, переключись на кабель или перезагрузи роутер."));
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("  Не удалось подключиться ни к одному тестовому серверу.");
+                    Console.ResetColor();
+                    tips.Add(MakeTip("СЕТЬ", ConsoleColor.Red, "Проверь интернет-соединение, VPN или настройки брандмауэра."));
+                }
+
+                if (lost > 0)
+                    tips.Add(MakeTip("ПИНГ", ConsoleColor.Red, "Обнаружена потеря пакетов — в онлайн-шутерах будут лаги. Подключи Ethernet-кабель вместо Wi-Fi."));
+                else if (pings.Count > 0 && (pMax - pMin) <= 10)
+                    tips.Add(MakeTip("ПИНГ", ConsoleColor.Green, "Пинг стабильный и без потерь — сеть готова к онлайн-играм."));
+
+                DrawAdviceBox("СОВЕТ", tips);
             }
             finally
             {
                 BenchRunning = false;
+                Pause();
             }
-
-            Console.WriteLine();
-            List<AdviceItem> tips = new List<AdviceItem>();
-            if (ok)
-            {
-                WriteBoxTop(ConsoleColor.Green);
-                WriteBoxCenter(string.Format("СКОРОСТЬ ЗАГРУЗКИ:  {0:F1} Мбит/с  ({1:F1} МБ/с)", mbps, mbs), ConsoleColor.Green, ConsoleColor.White);
-                WriteBoxCenter("Сервер: " + usedServer, ConsoleColor.Green, ConsoleColor.DarkGray);
-                WriteBoxBottom(ConsoleColor.Green);
-
-                if (mbps >= 90)
-                    tips.Add(MakeTip("СКОРОСТЬ", ConsoleColor.Green, "Отличный канал — 100+ Мбит/с с запасом хватает для игр, стримов и быстрых скачиваний."));
-                else if (mbps >= 30)
-                    tips.Add(MakeTip("СКОРОСТЬ", ConsoleColor.Yellow, "Нормальная скорость для игр и видео. Если тариф выше — проверь, не сидит ли ПК на Wi-Fi 2.4 ГГц или на кабеле 100 Мбит."));
-                else
-                    tips.Add(MakeTip("СКОРОСТЬ", ConsoleColor.Red, "Низкая скорость загрузки. Проверь фоновые скачивания/торренты, переключись на кабель или перезагрузи роутер."));
-            }
-            else
-            {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("  Не удалось подключиться ни к одному тестовому серверу.");
-                Console.ResetColor();
-                tips.Add(MakeTip("СЕТЬ", ConsoleColor.Red, "Проверь интернет-соединение, VPN или настройки брандмауэра."));
-            }
-
-            if (lost > 0)
-                tips.Add(MakeTip("ПИНГ", ConsoleColor.Red, "Обнаружена потеря пакетов — в онлайн-шутерах будут лаги. Подключи Ethernet-кабель вместо Wi-Fi."));
-            else if (pings.Count > 0 && (pMax - pMin) <= 10)
-                tips.Add(MakeTip("ПИНГ", ConsoleColor.Green, "Пинг стабильный и без потерь — сеть готова к онлайн-играм."));
-
-            DrawAdviceBox("СОВЕТ", tips);
-            Pause();
         }
 
-        static HttpWebResponse OpenHttpsResponseFollowRedirects(string startUrl, int maxRedirects, out HttpWebRequest finalReq)
+        static HttpWebResponse OpenHttpsResponseFollowRedirects(string startUrl, int maxRedirects, Action<HttpWebRequest> onRequestCreated, out Uri finalUri)
         {
-            finalReq = null;
+            finalUri = null;
             Uri currentUri = new Uri(startUrl);
             for (int hop = 0; hop <= maxRedirects; hop++)
             {
+                if (BenchCancelled) return null;
                 if (!currentUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                     return null;
 
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(currentUri);
                 req.Timeout = 5000;
                 req.ReadWriteTimeout = 5000;
-                req.KeepAlive = false;
+                req.KeepAlive = true;
                 req.AllowAutoRedirect = false;
                 req.UserAgent = "Mozilla/5.0";
                 req.Proxy = WebRequest.DefaultWebProxy;
-                finalReq = req;
+                if (onRequestCreated != null) onRequestCreated(req);
 
                 HttpWebResponse resp = (HttpWebResponse)req.GetResponse();
                 int code = (int)resp.StatusCode;
                 if (code == 200)
                 {
+                    finalUri = currentUri;
                     return resp;
                 }
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
@@ -815,40 +1181,74 @@ namespace DerrtyOptimizer
             int threads = Environment.ProcessorCount;
             Console.WriteLine(string.Format("  Обнаружено логических потоков: {0}\n", threads));
 
-            Console.WriteLine("  [1/2] Тест одного ядра (Single-Core, 2 сек)...");
-            long singleOps = RunCpuLoad(1, 2000);
-            int singleScore = (int)(singleOps / 10);
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine(string.Format("        Single-Core:  {0} баллов", singleScore));
-            Console.ResetColor();
-
-            Console.WriteLine(string.Format("\n  [2/2] Тест всех потоков (Multi-Core, {0} потоков, 2 сек)...", threads));
-            long multiOps = RunCpuLoad(threads, 2000);
-            int multiScore = (int)(multiOps / 10);
-            double ratio = singleScore > 0 ? ((double)multiScore / singleScore) : 0;
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine(string.Format("        Multi-Core:   {0} баллов  (масштабирование x{1:F2})", multiScore, ratio));
-            Console.ResetColor();
-
-            Console.WriteLine();
-            WriteBoxTop(ConsoleColor.Green);
-            WriteBoxCenter(string.Format("SINGLE-CORE: {0}   |   MULTI-CORE: {1}   |   x{2:F2}", singleScore, multiScore, ratio), ConsoleColor.Green, ConsoleColor.White);
-            WriteBoxBottom(ConsoleColor.Green);
-
-            List<AdviceItem> tips = new List<AdviceItem>();
-            tips.Add(MakeTip("ОРИЕНТИР", Accent, "Single-Core отвечает за отзывчивость Windows и FPS в играх (CS2, Dota 2, Valorant); Multi-Core — за рендер, архивы и тяжёлые сцены."));
-            if (threads >= 4 && ratio < (threads * 0.40))
+            BenchCancelled = false;
+            BenchRunning = true;
+            try
             {
-                tips.Add(MakeTip("ВНИМАНИЕ", ConsoleColor.Yellow, "Масштабирование по ядрам ниже нормы — возможно, процессор упёрся в перегрев (троттлинг), лимит мощности или фоновые программы."));
-            }
-            else
-            {
-                tips.Add(MakeTip("СТАТУС", ConsoleColor.Green, "Ядра масштабируются ровно — процессор стабильно держит нагрузку без явного сброса частот."));
-            }
-            tips.Add(MakeTip("СРАВНЕНИЕ", ConsoleColor.Cyan, "Баллы внутренние (DERRTY Bench): удобно прогонять до и после смены режима буста ЦП в пункте [9], чтобы увидеть реальную разницу."));
-            DrawAdviceBox("СОВЕТ", tips);
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.WriteLine("  Прогрев JIT и частот процессора (400 мс)...");
+                Console.ResetColor();
+                RunCpuLoad(1, 400);
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест процессора прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
 
-            Pause();
+                Console.WriteLine("  [1/2] Тест одного ядра (Single-Core, 2 сек)...");
+                long singleOps = RunCpuLoad(1, 2000);
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест процессора прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
+                int singleScore = (int)(singleOps / 10);
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.WriteLine(string.Format("        Single-Core:  {0} баллов", singleScore));
+                Console.ResetColor();
+
+                Console.WriteLine(string.Format("\n  [2/2] Тест всех потоков (Multi-Core, {0} потоков, 2 сек)...", threads));
+                long multiOps = RunCpuLoad(threads, 2000);
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест процессора прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
+                int multiScore = (int)(multiOps / 10);
+                double ratio = singleScore > 0 ? ((double)multiScore / singleScore) : 0;
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.WriteLine(string.Format("        Multi-Core:   {0} баллов  (масштабирование x{1:F2})", multiScore, ratio));
+                Console.ResetColor();
+
+                Console.WriteLine();
+                WriteBoxTop(ConsoleColor.Green);
+                WriteBoxCenter(string.Format("SINGLE-CORE: {0}   |   MULTI-CORE: {1}   |   x{2:F2}", singleScore, multiScore, ratio), ConsoleColor.Green, ConsoleColor.White);
+                WriteBoxBottom(ConsoleColor.Green);
+
+                List<AdviceItem> tips = new List<AdviceItem>();
+                tips.Add(MakeTip("ОРИЕНТИР", Accent, "Single-Core отвечает за отзывчивость Windows и FPS в играх (CS2, Dota 2, Valorant); Multi-Core — за рендер, архивы и тяжёлые сцены."));
+                if (threads >= 4 && ratio < (threads * 0.40))
+                {
+                    tips.Add(MakeTip("ВНИМАНИЕ", ConsoleColor.Yellow, "Масштабирование по ядрам ниже нормы — возможно, процессор упёрся в перегрев (троттлинг), лимит мощности или фоновые программы."));
+                }
+                else
+                {
+                    tips.Add(MakeTip("СТАТУС", ConsoleColor.Green, "Ядра масштабируются ровно — процессор стабильно держит нагрузку без явного сброса частот."));
+                }
+                tips.Add(MakeTip("СРАВНЕНИЕ", ConsoleColor.Cyan, "Баллы внутренние (DERRTY Bench): удобно прогонять до и после смены режима буста ЦП в пункте [9], чтобы увидеть реальную разницу."));
+                DrawAdviceBox("СОВЕТ", tips);
+            }
+            finally
+            {
+                BenchRunning = false;
+                Pause();
+            }
         }
 
         static long RunCpuLoad(int threadCount, int durationMs)
@@ -875,7 +1275,7 @@ namespace DerrtyOptimizer
                             double acc = 1.0001;
                             long chunks = 0;
 
-                            while (sw.ElapsedMilliseconds < durationMs)
+                            while (sw.ElapsedMilliseconds < durationMs && !BenchCancelled)
                             {
                                 for (int i = 0; i < 2500; i++)
                                 {
@@ -893,6 +1293,7 @@ namespace DerrtyOptimizer
                         catch { }
                     });
                     workers[t].IsBackground = true;
+                    try { workers[t].Priority = ThreadPriority.AboveNormal; } catch { }
                     try
                     {
                         workers[t].Start();
@@ -945,6 +1346,8 @@ namespace DerrtyOptimizer
             int[] chain = null;
             int[] order = null;
 
+            BenchCancelled = false;
+            BenchRunning = true;
             try
             {
                 src = new long[elemCount];
@@ -957,22 +1360,22 @@ namespace DerrtyOptimizer
                 }
 
                 int passes = 4;
+                long[] localSrc = src;
+                long[] localDst = dst;
+
                 double secWrite;
                 Exception err = RunTimedParallel(threads, elemCount, delegate(int tid, int start, int end)
                 {
-                    for (int p = 0; p < passes; p++)
-                    {
-                        long val = 0x123456789ABCDEF0L + p;
-                        for (int i = start; i < end; i += 4)
-                        {
-                            src[i] = val;
-                            src[i + 1] = val;
-                            src[i + 2] = val;
-                            src[i + 3] = val;
-                        }
-                    }
+                    RamWriteKernel(localSrc, start, end, passes);
                 }, out secWrite);
                 if (err != null) throw err;
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
                 double writeGbs = ((double)elemCount * 8.0 * passes) / (1073741824.0 * secWrite);
                 Console.WriteLine(string.Format("  [1/4] Запись (Write):        {0,6:F2} ГБ/с", writeGbs));
 
@@ -980,20 +1383,16 @@ namespace DerrtyOptimizer
                 double secRead;
                 err = RunTimedParallel(threads, elemCount, delegate(int tid, int start, int end)
                 {
-                    long s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-                    for (int p = 0; p < passes; p++)
-                    {
-                        for (int i = start; i < end; i += 4)
-                        {
-                            s0 += src[i];
-                            s1 += src[i + 1];
-                            s2 += src[i + 2];
-                            s3 += src[i + 3];
-                        }
-                    }
-                    sums[tid * 8] = s0 + s1 + s2 + s3;
+                    sums[tid * 8] = RamReadKernel(localSrc, start, end, passes);
                 }, out secRead);
                 if (err != null) throw err;
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
                 if (sums[0] == long.MinValue) Console.Write("");
                 double readGbs = ((double)elemCount * 8.0 * passes) / (1073741824.0 * secRead);
                 Console.WriteLine(string.Format("  [2/4] Чтение (Read):         {0,6:F2} ГБ/с", readGbs));
@@ -1002,17 +1401,22 @@ namespace DerrtyOptimizer
                 double secCopy;
                 err = RunTimedParallel(threads, totalBytes, delegate(int tid, int startB, int endB)
                 {
-                    int lenB = endB - startB;
-                    for (int p = 0; p < passes; p++)
-                    {
-                        Buffer.BlockCopy(src, startB, dst, startB, lenB);
-                    }
+                    RamCopyKernel(localSrc, localDst, startB, endB, passes);
                 }, out secCopy);
                 if (err != null) throw err;
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
                 // Методика STREAM: Copy = чтение из src + запись в dst (2x трафика шины)
                 double copyGbs = (2.0 * totalBytes * passes) / (1073741824.0 * secCopy);
                 Console.WriteLine(string.Format("  [3/4] Копирование (STREAM):  {0,6:F2} ГБ/с", copyGbs));
 
+                localSrc = null;
+                localDst = null;
                 src = null;
                 dst = null;
                 CompactLoh();
@@ -1037,18 +1441,39 @@ namespace DerrtyOptimizer
                 }
                 order = null;
 
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
+
                 int idx = 0;
                 for (int i = 0; i < 50000; i++) idx = chain[idx];
 
-                const int hops = 5000000;
+                const int hopBlocks = 80;
+                const int hopsPerBlock = 62500;
+                int totalHops = hopBlocks * hopsPerBlock;
                 Stopwatch sw = Stopwatch.StartNew();
-                for (int i = 0; i < hops; i++)
+                for (int b = 0; b < hopBlocks; b++)
                 {
-                    idx = chain[idx];
+                    if (BenchCancelled) break;
+                    for (int i = 0; i < hopsPerBlock; i++)
+                    {
+                        idx = chain[idx];
+                    }
                 }
                 sw.Stop();
+                if (BenchCancelled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
+                    Console.ResetColor();
+                    return;
+                }
                 if (idx == -1) Console.Write("");
-                double latencyNs = (Math.Max(0.001, sw.Elapsed.TotalMilliseconds) * 1000000.0) / hops;
+                double latencyNs = (Math.Max(0.001, sw.Elapsed.TotalMilliseconds) * 1000000.0) / totalHops;
                 Console.WriteLine(string.Format("\r  [4/4] Задержка (Latency):    {0,6:F1} нс          ", latencyNs));
 
                 Console.WriteLine();
@@ -1057,16 +1482,36 @@ namespace DerrtyOptimizer
                 WriteBoxCenter(string.Format("Оценка задержки доступа (.NET):  ~{0:F1} нс", latencyNs), ConsoleColor.Green, ConsoleColor.Cyan);
                 WriteBoxBottom(ConsoleColor.Green);
 
+                int dimmCount, dimmMhz;
+                bool allEqualSize;
+                GetRamModuleInfo(out dimmCount, out dimmMhz, out allEqualSize);
+                string speedNote = (dimmMhz > 0) ? (dimmMhz + " МГц") : "частота Н/Д";
+
                 List<AdviceItem> tips = new List<AdviceItem>();
-                if (readGbs < 18.0)
+                if (dimmCount == 1)
                 {
-                    tips.Add(MakeTip("КАНАЛЫ ОЗУ", ConsoleColor.Yellow, "Скорость ниже 18 ГБ/с — похоже, память работает в одноканальном режиме (1 планка) или на низкой стоковой частоте без XMP."));
+                    tips.Add(MakeTip("КАНАЛЫ ОЗУ", ConsoleColor.Yellow, "Обнаружена 1 планка ОЗУ (" + speedNote + ") — память работает в одноканальном режиме. Вторая планка заметно повысит пропускную способность и 1% Low FPS."));
+                }
+                else if (dimmCount >= 2)
+                {
+                    if (readGbs < 18.0)
+                    {
+                        tips.Add(MakeTip("КАНАЛЫ ОЗУ", ConsoleColor.Yellow, "Установлено планок: " + dimmCount + " (" + speedNote + "), но скорость чтения ниже 18 ГБ/с — проверь парные слоты (A2/B2) и профиль XMP/EXPO в BIOS."));
+                    }
+                    else if (!allEqualSize)
+                    {
+                        tips.Add(MakeTip("КАНАЛЫ ОЗУ", ConsoleColor.Cyan, "Установлено планок: " + dimmCount + " разного объёма (" + speedNote + ") — работает режим Flex, скорость чтения в норме."));
+                    }
+                    else
+                    {
+                        tips.Add(MakeTip("КАНАЛЫ ОЗУ", ConsoleColor.Green, "Установлено планок: " + dimmCount + " (" + speedNote + ") — многоканальный режим работает отлично."));
+                    }
                 }
                 else
                 {
-                    tips.Add(MakeTip("КАНАЛЫ ОЗУ", ConsoleColor.Green, "Двухканальный режим работает отлично — пропускной способности хватает с запасом."));
+                    tips.Add(MakeTip("КАНАЛЫ ОЗУ", ConsoleColor.Cyan, string.Format("Список планок через WMI недоступен (часто бывает на распаянной ОЗУ). Текущая скорость чтения: {0:F1} ГБ/с.", readGbs)));
                 }
-                tips.Add(MakeTip("ТОЧНОСТЬ", Accent, "Задержка в .NET обычно на 5-15% выше, чем в AIDA64, из-за проверок границ массива. Для точной настройки таймингов используй ZenTimings и AIDA64."));
+                tips.Add(MakeTip("ТОЧНОСТЬ", Accent, "Задержка в .NET заметно выше, чем в AIDA64, из-за промахов TLB на 64 МБ буфере и проверок границ массива — значение удобно для сравнения «до/после», а для точных таймингов используй AIDA64 и ZenTimings."));
                 DrawAdviceBox("СОВЕТ", tips);
             }
             catch (OutOfMemoryException)
@@ -1083,30 +1528,103 @@ namespace DerrtyOptimizer
             }
             finally
             {
+                BenchRunning = false;
                 src = null;
                 dst = null;
                 chain = null;
                 order = null;
                 CompactLoh();
+                Pause();
             }
-
-            Pause();
         }
 
-        static double GetFreeRamMb()
+        static void RamWriteKernel(long[] buf, int start, int end, int passes)
         {
+            if (buf == null || start < 0 || end > buf.Length) return;
+            for (int p = 0; p < passes; p++)
+            {
+                if (BenchCancelled) return;
+                long val = 0x123456789ABCDEF0L + p;
+                for (int i = start; i < end; i += 4)
+                {
+                    buf[i] = val;
+                    buf[i + 1] = val;
+                    buf[i + 2] = val;
+                    buf[i + 3] = val;
+                }
+            }
+        }
+
+        static long RamReadKernel(long[] buf, int start, int end, int passes)
+        {
+            if (buf == null || start < 0 || end > buf.Length) return 0;
+            long s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+            for (int p = 0; p < passes; p++)
+            {
+                if (BenchCancelled) return s0 + s1 + s2 + s3;
+                for (int i = start; i < end; i += 4)
+                {
+                    s0 += buf[i];
+                    s1 += buf[i + 1];
+                    s2 += buf[i + 2];
+                    s3 += buf[i + 3];
+                }
+            }
+            return s0 + s1 + s2 + s3;
+        }
+
+        static void RamCopyKernel(long[] srcBuf, long[] dstBuf, int startByte, int endByte, int passes)
+        {
+            int lenB = endByte - startByte;
+            for (int p = 0; p < passes; p++)
+            {
+                if (BenchCancelled) return;
+                Buffer.BlockCopy(srcBuf, startByte, dstBuf, startByte, lenB);
+            }
+        }
+
+        static void GetRamModuleInfo(out int dimmCount, out int speedMhz, out bool allEqualSize)
+        {
+            dimmCount = 0;
+            speedMhz = 0;
+            allEqualSize = true;
+            long firstCap = -1;
             try
             {
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT FreePhysicalMemory FROM Win32_OperatingSystem"))
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT Capacity, ConfiguredClockSpeed, Speed FROM Win32_PhysicalMemory"))
                 using (ManagementObjectCollection col = s.Get())
                 {
                     foreach (ManagementObject mo in col)
                     {
                         using (mo)
                         {
-                            return Convert.ToDouble(mo["FreePhysicalMemory"]) / 1024.0;
+                            if (mo["Capacity"] == null) continue;
+                            long cap = Convert.ToInt64(mo["Capacity"]);
+                            if (cap <= 0) continue;
+                            dimmCount++;
+                            if (firstCap < 0) firstCap = cap;
+                            else if (cap != firstCap) allEqualSize = false;
+
+                            int clk = 0;
+                            if (mo["ConfiguredClockSpeed"] != null) clk = Convert.ToInt32(mo["ConfiguredClockSpeed"]);
+                            if (clk <= 0 && mo["Speed"] != null) clk = Convert.ToInt32(mo["Speed"]);
+                            if (clk > speedMhz) speedMhz = clk;
                         }
                     }
+                }
+            }
+            catch { }
+        }
+
+        static double GetFreeRamMb()
+        {
+            try
+            {
+                MEMORYSTATUSEX ms = new MEMORYSTATUSEX();
+                ms.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+                if (GlobalMemoryStatusEx(ref ms))
+                {
+                    return ms.ullAvailPhys / 1048576.0;
                 }
             }
             catch { }
@@ -1214,18 +1732,24 @@ namespace DerrtyOptimizer
 
             string tempFile = Path.Combine(tempDir, "derrty_bench_" + Path.GetRandomFileName() + ".tmp");
             const int totalMb = 256;
-            const int blockSize = 1024 * 1024;
+            const int blockSize = 1024 * 1024; // 1 МБ (кратно 4 КБ / 64 КБ для FILE_FLAG_NO_BUFFERING)
             byte[] block = new byte[blockSize];
             new Random(42).NextBytes(block);
 
             Console.WriteLine("  Временный файл: " + Path.GetFileName(tempFile));
-            Console.WriteLine("  Флаг DeleteOnClose гарантирует автоудаление даже при закрытии окна.\n");
+            Console.WriteLine("  Запись: WriteThrough | Чтение: прямой обход кэша ОС (NoBuffering).\n");
 
             BenchCancelled = false;
             BenchRunning = true;
             try
             {
-                using (FileStream fs = new FileStream(tempFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, blockSize, FileOptions.WriteThrough | FileOptions.DeleteOnClose))
+                using (FileStream fs = new FileStream(
+                    tempFile,
+                    FileMode.CreateNew,
+                    FileAccess.ReadWrite,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    blockSize,
+                    FileOptions.WriteThrough | FileOptions.DeleteOnClose))
                 {
                     Stopwatch sw = new Stopwatch();
                     long writtenBytes = 0;
@@ -1258,24 +1782,83 @@ namespace DerrtyOptimizer
                     double writeMbs = (writtenBytes / 1048576.0) / Math.Max(0.01, sw.Elapsed.TotalSeconds);
                     Console.WriteLine();
 
-                    fs.Seek(0, SeekOrigin.Begin);
                     sw.Reset();
                     long totalReadBytes = 0;
                     int lastReportedMb = 0;
+                    bool usedNoBuffering = false;
 
-                    while (!BenchCancelled)
+                    IntPtr alignedBuf = IntPtr.Zero;
+                    try
                     {
-                        sw.Start();
-                        int r = fs.Read(block, 0, blockSize);
-                        sw.Stop();
-                        if (r <= 0) break;
-
-                        totalReadBytes += r;
-                        int readMb = (int)(totalReadBytes / blockSize);
-                        if (readMb >= lastReportedMb + 16 || totalReadBytes >= writtenBytes)
+                        alignedBuf = VirtualAlloc(IntPtr.Zero, (UIntPtr)blockSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                        if (alignedBuf != IntPtr.Zero)
                         {
-                            lastReportedMb = readMb;
-                            DrawProgressBar(Math.Min(readMb, totalMb), totalMb, "Чтение (Sequential)...");
+                            using (SafeFileHandle hRead = CreateFile(
+                                tempFile,
+                                GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                IntPtr.Zero,
+                                OPEN_EXISTING,
+                                FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN,
+                                IntPtr.Zero))
+                            {
+                                if (!hRead.IsInvalid)
+                                {
+                                    usedNoBuffering = true;
+                                    while (!BenchCancelled && totalReadBytes < writtenBytes)
+                                    {
+                                        uint bytesRead = 0;
+                                        sw.Start();
+                                        bool okRead = ReadFile(hRead, alignedBuf, (uint)blockSize, out bytesRead, IntPtr.Zero);
+                                        sw.Stop();
+                                        if (!okRead)
+                                        {
+                                            usedNoBuffering = false;
+                                            break;
+                                        }
+                                        if (bytesRead == 0) break;
+
+                                        totalReadBytes += bytesRead;
+                                        int readMb = (int)(totalReadBytes / blockSize);
+                                        if (readMb >= lastReportedMb + 16 || totalReadBytes >= writtenBytes)
+                                        {
+                                            lastReportedMb = readMb;
+                                            DrawProgressBar(Math.Min(readMb, totalMb), totalMb, "Чтение (NoBuffering)...");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (alignedBuf != IntPtr.Zero)
+                        {
+                            VirtualFree(alignedBuf, UIntPtr.Zero, MEM_RELEASE);
+                        }
+                    }
+
+                    if (!BenchCancelled && !usedNoBuffering)
+                    {
+                        fs.Seek(0, SeekOrigin.Begin);
+                        sw.Reset();
+                        totalReadBytes = 0;
+                        lastReportedMb = 0;
+
+                        while (!BenchCancelled)
+                        {
+                            sw.Start();
+                            int r = fs.Read(block, 0, blockSize);
+                            sw.Stop();
+                            if (r <= 0) break;
+
+                            totalReadBytes += r;
+                            int readMb = (int)(totalReadBytes / blockSize);
+                            if (readMb >= lastReportedMb + 16 || totalReadBytes >= writtenBytes)
+                            {
+                                lastReportedMb = readMb;
+                                DrawProgressBar(Math.Min(readMb, totalMb), totalMb, "Чтение (Sequential)...");
+                            }
                         }
                     }
 
@@ -1291,7 +1874,10 @@ namespace DerrtyOptimizer
                     Console.WriteLine("\n");
 
                     WriteBoxTop(ConsoleColor.Green);
-                    WriteBoxCenter(string.Format("ЗАПИСЬ (WriteThrough): {0:F0} МБ/с  |  ЧТЕНИЕ (с кэшем ОС): {1:F0} МБ/с", writeMbs, readMbs), ConsoleColor.Green, ConsoleColor.White);
+                    if (usedNoBuffering)
+                        WriteBoxCenter(string.Format("ЗАПИСЬ (WriteThrough): {0:F0} МБ/с  |  ЧТЕНИЕ (NoBuffering): {1:F0} МБ/с", writeMbs, readMbs), ConsoleColor.Green, ConsoleColor.White);
+                    else
+                        WriteBoxCenter(string.Format("ЗАПИСЬ (WriteThrough): {0:F0} МБ/с  |  ЧТЕНИЕ (с кэшем ОС): {1:F0} МБ/с", writeMbs, readMbs), ConsoleColor.Green, ConsoleColor.White);
                     WriteBoxBottom(ConsoleColor.Green);
 
                     List<AdviceItem> tips = new List<AdviceItem>();
@@ -1304,7 +1890,10 @@ namespace DerrtyOptimizer
                     else
                         tips.Add(MakeTip("ЗАПИСЬ", ConsoleColor.Red, "Очень низкая скорость записи (<100 МБ/с). Проверь состояние SMART и свободное место на системном диске."));
 
-                    tips.Add(MakeTip("ЧТЕНИЕ", ConsoleColor.Cyan, "Чтение сразу после записи частично ускоряется файловым кэшем ОЗУ Windows. Для эталонного замера диска в обход кэша используй CrystalDiskMark."));
+                    if (usedNoBuffering)
+                        tips.Add(MakeTip("ЧТЕНИЕ", ConsoleColor.Cyan, "Чтение выполнено напрямую с накопителя в обход файлового кэша Windows (FILE_FLAG_NO_BUFFERING). Для теста 4K и очередей используй CrystalDiskMark."));
+                    else
+                        tips.Add(MakeTip("ЧТЕНИЕ", ConsoleColor.Cyan, "Чтение выполнено через кэш ОС Windows (NoBuffering недоступен на этом диске). Для эталонного замера используй CrystalDiskMark."));
                     DrawAdviceBox("СОВЕТ", tips);
                 }
             }
@@ -1318,89 +1907,163 @@ namespace DerrtyOptimizer
             {
                 BenchRunning = false;
                 try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+                Pause();
             }
-
-            Pause();
         }
 
         // --- БЕНЧМАРК 5: ВИДЕОКАРТА (ТЕЛЕМЕТРИЯ GPU) ---
+        static bool IsNvMissing(string val)
+        {
+            if (string.IsNullOrEmpty(val)) return true;
+            string s = val.Trim();
+            if (s.Length == 0 || s.StartsWith("[")) return true;
+            if (s.IndexOf("N/A", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (s.IndexOf("Not Supported", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
         static void BenchGpuMonitor()
         {
             Console.Clear();
             PrintHeader("ВИДЕОКАРТА: ХАРАКТЕРИСТИКИ И ЖИВЫЕ ДАТЧИКИ GPU");
 
+            List<GpuAdapterInfo> adapters = new List<GpuAdapterInfo>();
+            bool hasPciAdapter = false;
             try
             {
-                using (ManagementObjectSearcher gpuS = new ManagementObjectSearcher("SELECT Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate FROM Win32_VideoController"))
+                using (ManagementObjectSearcher gpuS = new ManagementObjectSearcher("SELECT Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate, PNPDeviceID FROM Win32_VideoController"))
                 using (ManagementObjectCollection col = gpuS.Get())
                 {
                     foreach (ManagementObject mo in col)
                     {
                         using (mo)
                         {
-                            Console.WriteLine("  Адаптер:      " + mo["Name"]);
-                            Console.WriteLine(string.Format("  Драйвер:      {0}  |  Экран: {1}x{2} @ {3} Гц",
-                                mo["DriverVersion"], mo["CurrentHorizontalResolution"], mo["CurrentVerticalResolution"], mo["CurrentRefreshRate"]));
+                            string pnpId = mo["PNPDeviceID"] as string ?? "";
+                            bool isPci = pnpId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase);
+                            if (isPci) hasPciAdapter = true;
+
+                            GpuAdapterInfo info = new GpuAdapterInfo();
+                            info.Name = (mo["Name"] ?? "?").ToString().Trim();
+                            info.DriverVersion = (mo["DriverVersion"] ?? "?").ToString().Trim();
+                            info.Width = mo["CurrentHorizontalResolution"] != null ? Convert.ToInt32(mo["CurrentHorizontalResolution"]) : 0;
+                            info.Height = mo["CurrentVerticalResolution"] != null ? Convert.ToInt32(mo["CurrentVerticalResolution"]) : 0;
+                            info.RefreshRate = mo["CurrentRefreshRate"] != null ? Convert.ToInt32(mo["CurrentRefreshRate"]) : 0;
+                            info.IsPci = isPci;
+                            adapters.Add(info);
                         }
                     }
                 }
             }
             catch { }
 
+            for (int a = 0; a < adapters.Count; a++)
+            {
+                GpuAdapterInfo g = adapters[a];
+                if (hasPciAdapter && !g.IsPci) continue;
+                string screenTxt = (g.Width > 0 && g.Height > 0 && g.RefreshRate > 0)
+                    ? string.Format("{0}x{1} @ {2} Гц", g.Width, g.Height, g.RefreshRate)
+                    : "Экран не подключён";
+                Console.WriteLine("  Адаптер:      " + g.Name);
+                Console.WriteLine(string.Format("  Драйвер:      {0}  |  Экран: {1}", g.DriverVersion, screenTxt));
+            }
+
             string nvSmi = FindNvidiaSmi();
             List<AdviceItem> tips = new List<AdviceItem>();
 
-            if (nvSmi != null)
+            BenchCancelled = false;
+            BenchRunning = true;
+            try
             {
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.WriteLine("\n  Живые датчики NVIDIA (5 замеров с шагом 1 сек):");
-                Console.ResetColor();
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("  #  | Темп. | Нагр. |     VRAM (МБ)    | Ядро МГц | Память МГц | Ватт | Кулер");
-                Console.WriteLine("  ---+-------+-------+------------------+----------+------------+------+------");
-                Console.ResetColor();
-
-                int maxTemp = 0;
-                for (int i = 1; i <= 5; i++)
+                if (nvSmi != null)
                 {
-                    string raw = RunCmd(nvSmi, "--query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.gr,clocks.mem,power.draw,fan.speed --format=csv,noheader,nounits").Trim();
-                    string[] lines = raw.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                    if (lines.Length > 0)
-                    {
-                        string[] p = lines[0].Split(',');
-                        if (p.Length >= 8)
-                        {
-                            int tVal = 0;
-                            if (int.TryParse(p[0].Trim(), out tVal) && tVal > maxTemp) maxTemp = tVal;
+                    Console.ForegroundColor = ConsoleColor.Green;
+                    Console.WriteLine("\n  Живые датчики NVIDIA (5 замеров с шагом 1 сек):");
+                    Console.ResetColor();
+                    Console.ForegroundColor = ConsoleColor.DarkGray;
+                    Console.WriteLine("  #   | Темп. | Нагр. |    VRAM (МБ)    | Ядро МГц | Память МГц | Ватт | Кулер");
+                    Console.WriteLine("  ----+-------+-------+-----------------+----------+------------+------+------");
+                    Console.ResetColor();
 
-                            Console.ForegroundColor = (tVal >= 80 ? ConsoleColor.Red : (tVal >= 65 ? ConsoleColor.Yellow : ConsoleColor.White));
-                            Console.WriteLine(string.Format("  {0}  | {1,3} C | {2,3}%  | {3,6} / {4,-6} | {5,8} | {6,10} | {7,4} | {8,3}%",
-                                i, p[0].Trim(), p[1].Trim(), p[2].Trim(), p[3].Trim(), p[4].Trim(), p[5].Trim(), p[6].Trim(), p[7].Trim()));
+                    int maxTemp = 0;
+                    for (int i = 1; i <= 5 && !BenchCancelled; i++)
+                    {
+                        string raw = RunCmd(nvSmi, "--query-gpu=index,temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.gr,clocks.mem,power.draw,fan.speed --format=csv,noheader,nounits").Trim();
+                        string[] lines = raw.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                        bool multiGpu = (lines.Length > 1);
+
+                        for (int g = 0; g < lines.Length; g++)
+                        {
+                            string[] p = lines[g].Split(',');
+                            if (p.Length < 9) continue;
+
+                            string idxLabel = multiGpu ? string.Format("{0}.{1}", i, p[0].Trim()) : i.ToString(CultureInfo.InvariantCulture);
+
+                            int tVal = 0;
+                            bool hasTemp = !IsNvMissing(p[1]) && int.TryParse(p[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out tVal);
+                            if (hasTemp && tVal > maxTemp) maxTemp = tVal;
+
+                            string tempStr = hasTemp ? string.Format("{0,3} C", tVal) : "  Н/Д";
+                            string utilStr = IsNvMissing(p[2]) ? "  Н/Д" : string.Format("{0,3}% ", p[2].Trim());
+                            string vUsed = IsNvMissing(p[3]) ? "Н/Д" : p[3].Trim();
+                            string vTot = IsNvMissing(p[4]) ? "Н/Д" : p[4].Trim();
+                            string coreStr = IsNvMissing(p[5]) ? "Н/Д" : p[5].Trim();
+                            string memStr = IsNvMissing(p[6]) ? "Н/Д" : p[6].Trim();
+
+                            string pwrStr = " Н/Д";
+                            if (!IsNvMissing(p[7]))
+                            {
+                                double wVal;
+                                if (double.TryParse(p[7].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out wVal))
+                                    pwrStr = string.Format("{0,4:F0}", wVal);
+                                else
+                                    pwrStr = PadFixed(p[7].Trim(), 4);
+                            }
+
+                            string fanStr = IsNvMissing(p[8]) ? " Н/Д" : string.Format("{0,3}%", p[8].Trim());
+
+                            Console.ForegroundColor = (hasTemp && tVal >= 80 ? ConsoleColor.Red : (hasTemp && tVal >= 65 ? ConsoleColor.Yellow : ConsoleColor.White));
+                            Console.WriteLine(string.Format("  {0,-3} | {1,5} | {2,5} | {3,6} / {4,-6} | {5,8} | {6,10} | {7,4} | {8,4}",
+                                idxLabel, tempStr, utilStr, vUsed, vTot, coreStr, memStr, pwrStr, fanStr));
                             Console.ResetColor();
                         }
+
+                        if (i < 5)
+                        {
+                            for (int s = 0; s < 10 && !BenchCancelled; s++) Thread.Sleep(100);
+                        }
                     }
-                    if (i < 5) Thread.Sleep(1000);
+
+                    if (BenchCancelled)
+                    {
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.WriteLine("\n  Мониторинг GPU прерван пользователем.");
+                        Console.ResetColor();
+                        return;
+                    }
+
+                    if (maxTemp > 0 && maxTemp <= 55)
+                        tips.Add(MakeTip("ТЕМПЕРАТУРА", ConsoleColor.Green, "В простое температура отличная (" + maxTemp + " C). Под игровой нагрузкой нормой считается до 75-80 C."));
+                    else if (maxTemp > 55 && maxTemp < 80)
+                        tips.Add(MakeTip("ТЕМПЕРАТУРА", ConsoleColor.Yellow, "Текущая температура " + maxTemp + " C — нормально под нагрузкой или в режиме Fan Stop (вентиляторы стоят до 55-60 C)."));
+                    else if (maxTemp >= 80)
+                        tips.Add(MakeTip("ПЕРЕГРЕВ", ConsoleColor.Red, "Высокая температура GPU (" + maxTemp + " C)! Проверь продув корпуса, кривую кулеров и состояние термопасты."));
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("\n  Утилита nvidia-smi не найдена (карта AMD / Intel или драйвер без NVSMI).");
+                    Console.ResetColor();
+                    tips.Add(MakeTip("ДАТЧИКИ", ConsoleColor.Yellow, "Для просмотра температур и частот AMD/Intel используй HWiNFO64 или MSI Afterburner."));
                 }
 
-                if (maxTemp > 0 && maxTemp <= 55)
-                    tips.Add(MakeTip("ТЕМПЕРАТУРА", ConsoleColor.Green, "В простое температура отличная (" + maxTemp + " C). Под игровой нагрузкой нормой считается до 75-80 C."));
-                else if (maxTemp > 55 && maxTemp < 80)
-                    tips.Add(MakeTip("ТЕМПЕРАТУРА", ConsoleColor.Yellow, "Текущая температура " + maxTemp + " C — нормально под нагрузкой или в режиме Fan Stop (вентиляторы стоят до 55-60 C)."));
-                else if (maxTemp >= 80)
-                    tips.Add(MakeTip("ПЕРЕГРЕВ", ConsoleColor.Red, "Высокая температура GPU (" + maxTemp + " C)! Проверь продув корпуса, кривую кулеров и состояние термопасты."));
+                tips.Add(MakeTip("3D-НАГРУЗКА", Accent, "Консольная утилита без DirectX не нагружает 3D-шейдеры видеокарты. Для честного стресс-теста GPU запускай Unigine Superposition или FurMark."));
+                DrawAdviceBox("СОВЕТ", tips);
             }
-            else
+            finally
             {
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.WriteLine("\n  Утилита nvidia-smi не найдена (карта AMD / Intel или драйвер без NVSMI).");
-                Console.ResetColor();
-                tips.Add(MakeTip("ДАТЧИКИ", ConsoleColor.Yellow, "Для просмотра температур и частот AMD/Intel используй HWiNFO64 или MSI Afterburner."));
+                BenchRunning = false;
+                Pause();
             }
-
-            tips.Add(MakeTip("3D-НАГРУЗКА", Accent, "Консольная утилита без DirectX не нагружает 3D-шейдеры видеокарты. Для честного стресс-теста GPU запускай Unigine Superposition или FurMark."));
-            DrawAdviceBox("СОВЕТ", tips);
-
-            Pause();
         }
 
         static string FindNvidiaSmi()
@@ -1612,15 +2275,18 @@ namespace DerrtyOptimizer
 
             List<AdviceItem> applyTips = new List<AdviceItem>();
             applyTips.Add(MakeTip("ЧТО НАЖАТЬ", ConsoleColor.Green, "Жми Y для применения. Программа сама сохранит исходное состояние в защищённый бэкап (откат в пункте [10])."));
-            if (IsLaptop || HasModernStandby)
+            if (IsLaptopProtected() || HasModernStandby)
             {
                 applyTips.Add(MakeTip("ЗАЩИТА СНА", ConsoleColor.Yellow, "Modern Standby (PCIe ASPM / USB) и параметры от батареи (DC) не затрагиваются."));
+            }
+            if (isProGaming && DetectedLaptop && ForceDesktopOverride)
+            {
+                applyTips.Add(MakeTip("ВНИМАНИЕ", ConsoleColor.Yellow, "Обнаружен ноутбук, но вы подтвердили режим DESKTOP — настройки ПК применяются по вашему выбору."));
             }
             DrawAdviceBox("СОВЕТ", applyTips);
 
             Console.Write("\n  Применить режим " + profileName + "? [Y/N]: ");
-            string ans = (Console.ReadLine() ?? "").Trim().ToUpperInvariant();
-            if (ans != "Y" && ans != "Д" && ans != "YES")
+            if (!IsYesInput(Console.ReadLine()))
             {
                 Console.WriteLine("  Отменено. Ничего не изменено.");
                 Pause();
@@ -1628,7 +2294,7 @@ namespace DerrtyOptimizer
             }
 
             string bErr;
-            if (!EnsureBackupExists(out bErr))
+            if (!EnsureBackupWithAclPrompt(out bErr))
             {
                 Console.ForegroundColor = ConsoleColor.Red;
                 Console.WriteLine("\n  Остановка: не удалось создать или проверить защищённый бэкап (" + bErr + ").");
@@ -1708,8 +2374,7 @@ namespace DerrtyOptimizer
         static void OfferQuickTempClean()
         {
             Console.Write("\n  Заодно очистить старые временные файлы (>24 ч. в Temp)? [Y/N]: ");
-            string tAns = (Console.ReadLine() ?? "").Trim().ToUpperInvariant();
-            if (tAns == "Y" || tAns == "Д" || tAns == "YES")
+            if (IsYesInput(Console.ReadLine()))
             {
                 long freedBytes = 0;
                 int deletedFiles = 0;
@@ -1744,7 +2409,7 @@ namespace DerrtyOptimizer
                 ApplyFix = hddOk ? (Action)delegate { WritePowerAcOrThrow(scheme, GUID_SUB_HDD, GUID_SET_HDD, 0); } : null
             });
 
-            int gdvr1 = GetRegInt(RegistryHive.CurrentUser, REG_GDVR1, "GameDVR_Enabled", 0);
+            int gdvr1 = GetRegInt(RegistryHive.CurrentUser, REG_GDVR1, "GameDVR_Enabled", 1);
             int gdvr2 = GetRegInt(RegistryHive.CurrentUser, REG_GDVR2, "AppCaptureEnabled", 0);
             list.Add(new CheckItem
             {
@@ -1809,7 +2474,7 @@ namespace DerrtyOptimizer
             bool hasScheme = TryGetActiveSchemeGuid(out scheme);
 
             // USB и PCIe ASPM трогаем только на настольном ПК без Modern Standby (S0ix)
-            if (!IsLaptop && !HasModernStandby)
+            if (!IsLaptopProtected() && !HasModernStandby)
             {
                 uint usbVal = 0;
                 bool usbOk = hasScheme && TryReadPowerIndex(scheme, GUID_SUB_USB, GUID_SET_USB, true, out usbVal);
@@ -1855,7 +2520,7 @@ namespace DerrtyOptimizer
                 ApplyFix = delegate { SetRegInt(RegistryHive.CurrentUser, REG_GAMEBAR, "AutoGameModeEnabled", 1); }
             });
 
-            int gdvr1 = GetRegInt(RegistryHive.CurrentUser, REG_GDVR1, "GameDVR_Enabled", 0);
+            int gdvr1 = GetRegInt(RegistryHive.CurrentUser, REG_GDVR1, "GameDVR_Enabled", 1);
             int gdvr2 = GetRegInt(RegistryHive.CurrentUser, REG_GDVR2, "AppCaptureEnabled", 0);
             list.Add(new CheckItem
             {
@@ -1891,7 +2556,7 @@ namespace DerrtyOptimizer
                 }
             });
 
-            if (!IsLaptop)
+            if (!IsLaptopProtected())
             {
                 int fboot = GetRegInt(RegistryHive.LocalMachine, REG_FBOOT, "HiberbootEnabled", 0);
                 list.Add(new CheckItem
@@ -1906,14 +2571,13 @@ namespace DerrtyOptimizer
             }
             else
             {
-                int boostAttr = GetRegInt(RegistryHive.LocalMachine, REG_BOOST, "Attributes", 1);
-                bool unhidden = ((boostAttr & 1) == 0);
+                bool unhidden = IsBoostSettingUnhidden();
                 list.Add(new CheckItem
                 {
                     Name = "Меню режима буста ЦП (ноутбук)",
                     Passed = unhidden,
                     CurrentState = (unhidden ? "Открыто" : "Скрыто Windows"),
-                    FixDescription = "Официально открыть скрытую настройку Turbo Boost (-ATTRIB_HIDE, управление в [9])",
+                    FixDescription = "Официально открыть скрытую настройку Turbo Boost (Win32 API, управление в [9])",
                     ApplyFix = delegate { UnhideBoostSettingOrThrow(); }
                 });
             }
@@ -1923,11 +2587,14 @@ namespace DerrtyOptimizer
 
         static void UnhideBoostSettingOrThrow()
         {
-            int code;
-            RunCmdEx(ExePowerCfg, "-attributes " + SUB_CPU_STR + " " + SET_BOOST_STR + " -ATTRIB_HIDE", 10000, out code);
-            if (code != 0)
+            Guid sub = GUID_SUB_CPU;
+            Guid set = GUID_SET_BOOST;
+            uint curAttrs = PowerReadSettingAttributes(ref sub, ref set);
+            uint newAttrs = curAttrs & ~POWER_ATTRIBUTE_HIDE;
+            uint err = PowerWriteSettingAttributes(ref sub, ref set, newAttrs);
+            if (err != 0)
             {
-                throw new InvalidOperationException("powercfg -attributes завершился с кодом " + code);
+                throw new InvalidOperationException("PowerWriteSettingAttributes вернул код ошибки " + err);
             }
         }
 
@@ -1995,7 +2662,7 @@ namespace DerrtyOptimizer
         static void CheckExtraWarnings()
         {
             string bcd = RunCmd(ExeBcdEdit, "/enum {current}");
-            if (Regex.IsMatch(bcd, @"(?mi)^\s*(useplatformclock|disabledynamictick|useplatformtick)\s+(yes|true|1)\b") ||
+            if (Regex.IsMatch(bcd, @"(?mi)^\s*(useplatformclock|disabledynamictick|useplatformtick)\s+(yes|true|1|да)\b") ||
                 Regex.IsMatch(bcd, @"(?mi)^\s*tscsyncpolicy\s+(legacy|enhanced)\b"))
             {
                 Console.ForegroundColor = ConsoleColor.Red;
@@ -2066,8 +2733,8 @@ namespace DerrtyOptimizer
             Console.ForegroundColor = Accent;
             Console.WriteLine("\n  Здоровье и датчики SMART:");
             Console.ResetColor();
-            string smartOut = RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,HealthStatus | Format-Table -AutoSize; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize\"");
-            Console.WriteLine(smartOut.Trim());
+            string smartOut = RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,HealthStatus | Format-Table -AutoSize | Out-String -Width 220; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize | Out-String -Width 220\"");
+            Console.WriteLine(TrimLinesRight(smartOut));
 
             List<AdviceItem> tips = new List<AdviceItem>();
             if (lowSpace)
@@ -2143,10 +2810,13 @@ namespace DerrtyOptimizer
                         {
                             using (mo)
                             {
+                                int w = mo["CurrentHorizontalResolution"] != null ? Convert.ToInt32(mo["CurrentHorizontalResolution"]) : 0;
+                                int h = mo["CurrentVerticalResolution"] != null ? Convert.ToInt32(mo["CurrentVerticalResolution"]) : 0;
                                 int hz = mo["CurrentRefreshRate"] != null ? Convert.ToInt32(mo["CurrentRefreshRate"]) : 0;
                                 if (hz > maxHz) maxHz = hz;
+                                string modeTxt = (w > 0 && h > 0 && hz > 0) ? string.Format("{0}x{1} @ {2} Hz", w, h, hz) : "Экран не подключён";
                                 Console.WriteLine(string.Format("  Видеокарта:   {0}", mo["Name"]));
-                                Console.WriteLine(string.Format("  Драйвер GPU:  {0} | Режим: {1}x{2} @ {3} Hz", mo["DriverVersion"], mo["CurrentHorizontalResolution"], mo["CurrentVerticalResolution"], hz));
+                                Console.WriteLine(string.Format("  Драйвер GPU:  {0} | Режим: {1}", mo["DriverVersion"], modeTxt));
                             }
                         }
                     }
@@ -2180,20 +2850,21 @@ namespace DerrtyOptimizer
 
                 try
                 {
-                    using (ManagementObjectSearcher batS = new ManagementObjectSearcher("SELECT EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery"))
-                    using (ManagementObjectCollection col = batS.Get())
+                    SYSTEM_POWER_STATUS sps;
+                    if (GetSystemPowerStatus(out sps) && (sps.BatteryFlag & 128) == 0 && sps.BatteryFlag != 255)
                     {
-                        foreach (ManagementObject mo in col)
-                        {
-                            using (mo)
-                            {
-                                int st = mo["BatteryStatus"] != null ? Convert.ToInt32(mo["BatteryStatus"]) : 0;
-                                string stText = (st == 2 || st == 6 || st == 7 || st == 8) ? "От сети / Заряжается" : "От батареи";
-                                Console.ForegroundColor = Accent;
-                                Console.WriteLine(string.Format("  Батарея:      Заряд {0}% ({1})", mo["EstimatedChargeRemaining"], stText));
-                                Console.ResetColor();
-                            }
-                        }
+                        string pctStr = (sps.BatteryLifePercent <= 100) ? (sps.BatteryLifePercent + "%") : "?";
+                        string stText;
+                        if (sps.ACLineStatus == 1)
+                            stText = ((sps.BatteryFlag & 8) != 0) ? "От сети / Заряжается" : "От сети";
+                        else if (sps.ACLineStatus == 0)
+                            stText = "От батареи";
+                        else
+                            stText = "Неизвестно";
+
+                        Console.ForegroundColor = Accent;
+                        Console.WriteLine(string.Format("  Батарея:      Заряд {0} ({1})", pctStr, stText));
+                        Console.ResetColor();
                     }
                 }
                 catch { }
@@ -2253,7 +2924,7 @@ namespace DerrtyOptimizer
             Console.WriteLine("  Собираю полную конфигурацию железа, Windows, сети, SMART и реестра...\n");
 
             StringBuilder sb = new StringBuilder();
-            bool detLap = DetectLaptop();
+            bool detLap = DetectedLaptop;
             int totalSteps = 10;
 
             DrawProgressBar(1, totalSteps, "Сбор данных об ОС и аптайме...");
@@ -2402,16 +3073,14 @@ namespace DerrtyOptimizer
 
             try
             {
-                using (ManagementObjectSearcher batS = new ManagementObjectSearcher("SELECT Name, EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery"))
-                using (ManagementObjectCollection col = batS.Get())
+                SYSTEM_POWER_STATUS sps;
+                if (GetSystemPowerStatus(out sps) && (sps.BatteryFlag & 128) == 0 && sps.BatteryFlag != 255)
                 {
-                    foreach (ManagementObject mo in col)
-                    {
-                        using (mo)
-                        {
-                            sb.AppendLine(string.Format("Батарея:          {0} | Заряд: {1}% | Статус кода: {2}", mo["Name"], mo["EstimatedChargeRemaining"], mo["BatteryStatus"]));
-                        }
-                    }
+                    string pctStr = (sps.BatteryLifePercent <= 100) ? (sps.BatteryLifePercent + "%") : "?";
+                    string stText = (sps.ACLineStatus == 1)
+                        ? (((sps.BatteryFlag & 8) != 0) ? "От сети / Заряжается" : "От сети")
+                        : (sps.ACLineStatus == 0 ? "От батареи" : "Неизвестно");
+                    sb.AppendLine(string.Format("Питание/Батарея:  Заряд {0} ({1})", pctStr, stText));
                 }
             }
             catch { }
@@ -2435,7 +3104,7 @@ namespace DerrtyOptimizer
             }
             sb.AppendLine("NTFS NtfsDisableDeleteNotify: " + GetRegRaw(RegistryHive.LocalMachine, REG_FS, "NtfsDisableDeleteNotify"));
             sb.AppendLine("Физические диски и SMART:");
-            sb.AppendLine(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,OperationalStatus | Format-Table -AutoSize; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize\"").Trim());
+            sb.AppendLine(TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,OperationalStatus | Format-Table -AutoSize | Out-String -Width 220; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize | Out-String -Width 220\"")));
             try
             {
                 using (ManagementObjectSearcher csS = new ManagementObjectSearcher("SELECT AutomaticManagedPagefile FROM Win32_ComputerSystem"))
@@ -2504,7 +3173,7 @@ namespace DerrtyOptimizer
             sb.AppendLine("Активная схема:   " + GetActivePowerSchemeName() + " (" + sGuidStr + ")");
             sb.AppendLine("AC (от сети):     " + FormatAcPowerStatus() + " | Boost=" + FormatBoostStatus(true));
             sb.AppendLine("DC (от батареи):  Boost=" + FormatBoostStatus(false));
-            sb.AppendLine("Меню буста Attributes: " + GetRegRaw(RegistryHive.LocalMachine, REG_BOOST, "Attributes"));
+            sb.AppendLine(string.Format("Меню буста Attributes: {0} (API=0x{1:X})", GetRegRaw(RegistryHive.LocalMachine, REG_BOOST, "Attributes"), ReadBoostAttributes()));
             sb.AppendLine();
 
             DrawProgressBar(8, totalSteps, "Проверка прерываний PCI (MSI Mode)...");
@@ -2550,7 +3219,7 @@ namespace DerrtyOptimizer
             sb.AppendLine("TCP Global:");
             sb.AppendLine(RunCmd(ExeNetsh, "int tcp show global").Trim());
             sb.AppendLine("VBS / Defender / Службы:");
-            sb.AppendLine(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-CimInstance -ClassName Win32_DeviceGuard -Namespace 'root\\Microsoft\\Windows\\DeviceGuard' -EA 0 | Select-Object VirtualizationBasedSecurityStatus,SecurityServicesRunning | Format-List; Get-MpComputerStatus -EA 0 | Select-Object RealTimeProtectionEnabled,IsTamperProtected | Format-List; Get-Service SysMain,DiagTrack,WSearch,dmwappushservice,MapsBroker,Spooler,XboxGipSvc,XblGameSave,XboxNetApiSvc,W32Time -EA 0 | Select-Object Name,Status,StartType | Format-Table -AutoSize\"").Trim());
+            sb.AppendLine(TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-CimInstance -ClassName Win32_DeviceGuard -Namespace 'root\\Microsoft\\Windows\\DeviceGuard' -EA 0 | Select-Object VirtualizationBasedSecurityStatus,SecurityServicesRunning | Format-List | Out-String -Width 220; Get-MpComputerStatus -EA 0 | Select-Object RealTimeProtectionEnabled,IsTamperProtected | Format-List | Out-String -Width 220; Get-Service SysMain,DiagTrack,WSearch,dmwappushservice,MapsBroker,Spooler,XboxGipSvc,XblGameSave,XboxNetApiSvc,W32Time -EA 0 | Select-Object Name,Status,StartType | Format-Table -AutoSize | Out-String -Width 220\"")));
             sb.AppendLine();
 
             DrawProgressBar(10, totalSteps, "Сбор автозагрузки и топ-15 процессов...");
@@ -2683,8 +3352,7 @@ namespace DerrtyOptimizer
             DrawAdviceBox("СОВЕТ", tips);
 
             Console.Write("\n  Запустить DISM + SFC сейчас? [Y/N]: ");
-            string ans = (Console.ReadLine() ?? "").Trim().ToUpperInvariant();
-            if (ans != "Y" && ans != "Д")
+            if (!IsYesInput(Console.ReadLine()))
             {
                 Pause();
                 return;
@@ -2718,8 +3386,7 @@ namespace DerrtyOptimizer
             DrawAdviceBox("СОВЕТ", tips);
 
             Console.Write("\n  Начать очистку? [Y/N]: ");
-            string ans = (Console.ReadLine() ?? "").Trim().ToUpperInvariant();
-            if (ans != "Y" && ans != "Д")
+            if (!IsYesInput(Console.ReadLine()))
             {
                 Pause();
                 return;
@@ -2938,8 +3605,7 @@ namespace DerrtyOptimizer
             DrawAdviceBox("СОВЕТ", tips);
 
             Console.Write("\n  Сбросить кэш DNS (ipconfig /flushdns)? [Y/N]: ");
-            string ans = (Console.ReadLine() ?? "").Trim().ToUpperInvariant();
-            if (ans == "Y" || ans == "Д")
+            if (IsYesInput(Console.ReadLine()))
             {
                 Console.WriteLine("  " + RunCmd(ExeIpConfig, "/flushdns").Trim());
             }
@@ -3129,7 +3795,7 @@ namespace DerrtyOptimizer
                     try
                     {
                         string bErr;
-                        if (!EnsureBackupExists(out bErr))
+                        if (!EnsureBackupWithAclPrompt(out bErr))
                         {
                             throw new InvalidOperationException("Бэкап не создан: " + bErr);
                         }
@@ -3210,6 +3876,46 @@ namespace DerrtyOptimizer
             }
         }
 
+        static bool IsBoostSettingUnhidden()
+        {
+            try
+            {
+                Guid sub = GUID_SUB_CPU;
+                Guid set = GUID_SET_BOOST;
+                uint attrs = PowerReadSettingAttributes(ref sub, ref set);
+                return (attrs & POWER_ATTRIBUTE_HIDE) == 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static uint ReadBoostAttributes()
+        {
+            try
+            {
+                Guid sub = GUID_SUB_CPU;
+                Guid set = GUID_SET_BOOST;
+                return PowerReadSettingAttributes(ref sub, ref set);
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        static bool PowerSchemeExists(Guid schemeGuid)
+        {
+            try
+            {
+                uint size = 0;
+                uint err = PowerReadFriendlyName(IntPtr.Zero, ref schemeGuid, IntPtr.Zero, IntPtr.Zero, null, ref size);
+                return (err == 0 || err == 234) && size > 0;
+            }
+            catch { return false; }
+        }
+
         static string GetActivePowerSchemeName()
         {
             Guid scheme;
@@ -3217,8 +3923,8 @@ namespace DerrtyOptimizer
             try
             {
                 uint size = 0;
-                PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, null, ref size);
-                if (size > 0 && size < 4096)
+                uint err = PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, null, ref size);
+                if ((err == 0 || err == 234) && size > 0 && size < 4096)
                 {
                     byte[] buf = new byte[size];
                     if (PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, buf, ref size) == 0)
@@ -3280,22 +3986,37 @@ namespace DerrtyOptimizer
         {
             Console.Clear();
             PrintHeader("БЭКАП, ОТКАТ И ТОЧКА ВОССТАНОВЛЕНИЯ");
-            Console.WriteLine("    [1] Откатить настройки оптимизатора (вернуть как было)");
-            Console.WriteLine("    [2] Создать точку восстановления Windows");
-            Console.WriteLine("    [0] Назад в меню");
 
             string secErr;
             bool secOk = ValidateExistingBackupSecurity(out secErr);
-            bool hasValid = secOk && HasValidBackup();
+            bool canRepairAcl = !secOk && CanRepairBackupAcl();
+            string valErr = "";
+            bool hasValid = secOk && HasValidBackup(out valErr);
+
+            Console.WriteLine("    [1] Откатить настройки оптимизатора (вернуть как было)");
+            Console.WriteLine("    [2] Создать точку восстановления Windows");
+            if (canRepairAcl)
+            {
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.WriteLine("    [3] Починить права доступа (ACL) папки бэкапа");
+                Console.ResetColor();
+            }
+            Console.WriteLine("    [0] Назад в меню");
 
             List<AdviceItem> tips = new List<AdviceItem>();
             if (!secOk)
             {
-                tips.Add(MakeTip("ОШИБКА ДОСТУПА", ConsoleColor.Red, "Папка или файл бэкапа не прошли проверку безопасности: " + secErr));
+                string aclMsg = "Папка или файл бэкапа не прошли проверку безопасности: " + secErr + ".";
+                if (canRepairAcl) aclMsg += " Владелец — Администратор/SYSTEM, нажми [3] для безопасной починки прав ACL.";
+                tips.Add(MakeTip("ОШИБКА ДОСТУПА", ConsoleColor.Red, aclMsg));
             }
             else if (hasValid)
             {
                 tips.Add(MakeTip("ОТКАТ", ConsoleColor.Green, "Защищённая резервная копия найдена (" + BackupPath + "). Нажми [1], чтобы вернуть всё как было."));
+            }
+            else if (File.Exists(BackupPath))
+            {
+                tips.Add(MakeTip("ПОВРЕЖДЕНИЕ", ConsoleColor.Red, "Файл бэкапа повреждён (" + valErr + "). Откат заблокирован для защиты системы."));
             }
             else
             {
@@ -3322,7 +4043,7 @@ namespace DerrtyOptimizer
                 else if (!hasValid)
                 {
                     Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Файл резервной копии не найден или повреждён.");
+                    Console.WriteLine("\n  Файл резервной копии не найден или повреждён" + (valErr.Length > 0 ? (" (" + valErr + ").") : "."));
                     Console.ResetColor();
                 }
                 else
@@ -3349,9 +4070,62 @@ namespace DerrtyOptimizer
             }
             else if (ch == "2")
             {
-                Console.WriteLine("\n  Создаю точку восстановления Windows для диска " + SystemDriveRoot + "...");
+                Console.WriteLine("\n  Включаю Защиту системы (если выключена) и создаю точку восстановления для " + SystemDriveRoot + "...");
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.WriteLine("  Это может занять 10-30 секунд...");
+                Console.ResetColor();
+
                 string safeDrive = SystemDriveRoot.Replace("'", "");
-                RunLive(ExePowerShell, "-NoProfile -Command \"Enable-ComputerRestore -Drive '" + safeDrive + "'; Checkpoint-Computer -Description 'DERRTY Optimizer Backup' -RestorePointType 'MODIFY_SETTINGS'\"");
+                string psArgs = "-NoProfile -Command \"$ErrorActionPreference='Stop'; $w=$null; " +
+                    "Enable-ComputerRestore -Drive '" + safeDrive + "'; " +
+                    "Checkpoint-Computer -Description 'DERRTY Optimizer Backup' -RestorePointType 'MODIFY_SETTINGS' -WarningVariable w; " +
+                    "if ($w -and $w.Count -gt 0) { Write-Output ('WARN:' + ($w -join ' ')); exit 2 }; " +
+                    "Write-Output 'RP_OK'\"";
+
+                int rpCode;
+                string rpErr;
+                string rpOut = RunCmdFull(ExePowerShell, psArgs, 120000, out rpCode, out rpErr).Trim();
+
+                if (rpCode == 0 && rpOut.IndexOf("RP_OK", StringComparison.Ordinal) >= 0)
+                {
+                    Console.ForegroundColor = ConsoleColor.Green;
+                    Console.WriteLine("  Точка восстановления Windows успешно создана!");
+                    Console.ResetColor();
+                }
+                else if (rpCode == 2)
+                {
+                    string warnText = rpOut;
+                    int wi = warnText.IndexOf("WARN:", StringComparison.Ordinal);
+                    if (wi >= 0) warnText = warnText.Substring(wi + 5).Trim();
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine("  Точка восстановления не создана (ограничение Windows: не чаще 1 раза в 24 ч.):");
+                    if (warnText.Length > 0) Console.WriteLine("  " + warnText);
+                    Console.ResetColor();
+                }
+                else
+                {
+                    string detail = !string.IsNullOrEmpty(rpErr.Trim()) ? rpErr.Trim() : rpOut;
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("  Не удалось создать точку восстановления (код " + rpCode + ").");
+                    if (detail.Length > 0) Console.WriteLine("  " + detail);
+                    Console.ResetColor();
+                }
+            }
+            else if (ch == "3" && canRepairAcl)
+            {
+                string repErr;
+                if (TryRepairBackupAcl(out repErr))
+                {
+                    Console.ForegroundColor = ConsoleColor.Green;
+                    Console.WriteLine("\n  Права доступа (ACL) папки и файла бэкапа успешно исправлены!");
+                    Console.ResetColor();
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("\n  Не удалось починить права доступа: " + repErr);
+                    Console.ResetColor();
+                }
             }
 
             Pause();
@@ -3367,18 +4141,17 @@ namespace DerrtyOptimizer
 
         static bool HasNonAdminWriteRules(FileSystemSecurity fsSec)
         {
-            FileSystemRights dangerous =
-                FileSystemRights.Write |
-                FileSystemRights.WriteData |
-                FileSystemRights.AppendData |
-                FileSystemRights.WriteAttributes |
-                FileSystemRights.WriteExtendedAttributes |
-                FileSystemRights.Delete |
-                FileSystemRights.DeleteSubdirectoriesAndFiles |
-                FileSystemRights.ChangePermissions |
-                FileSystemRights.TakeOwnership |
-                FileSystemRights.Modify |
-                FileSystemRights.FullControl;
+            const uint DANGEROUS_RIGHTS =
+                (uint)(FileSystemRights.WriteData |
+                       FileSystemRights.AppendData |
+                       FileSystemRights.WriteExtendedAttributes |
+                       FileSystemRights.DeleteSubdirectoriesAndFiles |
+                       FileSystemRights.WriteAttributes |
+                       FileSystemRights.Delete |
+                       FileSystemRights.ChangePermissions |
+                       FileSystemRights.TakeOwnership) |
+                0x10000000u | // GENERIC_ALL
+                0x40000000u;  // GENERIC_WRITE
 
             AuthorizationRuleCollection rules = fsSec.GetAccessRules(true, true, typeof(SecurityIdentifier));
             foreach (AuthorizationRule r in rules)
@@ -3386,8 +4159,9 @@ namespace DerrtyOptimizer
                 FileSystemAccessRule far = r as FileSystemAccessRule;
                 if (far == null) continue;
                 if (far.AccessControlType != AccessControlType.Allow) continue;
+                if ((far.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
                 if (IsPrivilegedSid(far.IdentityReference)) continue;
-                if ((far.FileSystemRights & dangerous) != 0)
+                if ((((uint)far.FileSystemRights) & DANGEROUS_RIGHTS) != 0)
                     return true;
             }
             return false;
@@ -3446,6 +4220,66 @@ namespace DerrtyOptimizer
             }
         }
 
+        static bool CanRepairBackupAcl()
+        {
+            try
+            {
+                if (!Directory.Exists(BackupDir)) return false;
+                if (HasReparsePointInPath(BackupDir)) return false;
+                DirectorySecurity ds = Directory.GetAccessControl(BackupDir);
+                if (!IsPrivilegedSid(ds.GetOwner(typeof(SecurityIdentifier)))) return false;
+
+                if (File.Exists(BackupPath))
+                {
+                    if ((File.GetAttributes(BackupPath) & FileAttributes.ReparsePoint) != 0) return false;
+                    FileSecurity fs = File.GetAccessControl(BackupPath);
+                    if (!IsPrivilegedSid(fs.GetOwner(typeof(SecurityIdentifier)))) return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static bool TryRepairBackupAcl(out string error)
+        {
+            error = "";
+            try
+            {
+                if (!CanRepairBackupAcl())
+                {
+                    error = "починка возможна только при владельце Administrators/SYSTEM и без ReparsePoint";
+                    return false;
+                }
+
+                SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+
+                DirectorySecurity ds = new DirectorySecurity();
+                ds.SetOwner(admins);
+                ds.SetAccessRuleProtection(true, false);
+                ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                Directory.SetAccessControl(BackupDir, ds);
+
+                if (File.Exists(BackupPath))
+                {
+                    FileSecurity fs = new FileSecurity();
+                    fs.SetOwner(admins);
+                    fs.SetAccessRuleProtection(true, false);
+                    fs.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+                    fs.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+                    File.SetAccessControl(BackupPath, fs);
+                }
+
+                return ValidateExistingBackupSecurity(out error);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
         static bool EnsureBackupDirReady(out string error)
         {
             error = "";
@@ -3476,39 +4310,174 @@ namespace DerrtyOptimizer
             }
         }
 
-        static bool HasValidBackup()
+        static string ComputeBackupSha256(List<string> dataLines)
         {
+            StringBuilder payload = new StringBuilder();
+            for (int i = 0; i < dataLines.Count; i++)
+            {
+                payload.Append(dataLines[i]);
+                payload.Append('\n');
+            }
+            byte[] bytes = Encoding.UTF8.GetBytes(payload.ToString());
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(bytes);
+                StringBuilder hex = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    hex.Append(hash[i].ToString("X2", CultureInfo.InvariantCulture));
+                }
+                return hex.ToString();
+            }
+        }
+
+        static bool ValidateBackupFile(out string[] lines, out bool hasSha256, out string error)
+        {
+            lines = null;
+            hasSha256 = false;
+            error = "";
             try
             {
-                if (!File.Exists(BackupPath)) return false;
-                string[] lines = File.ReadAllLines(BackupPath, Encoding.UTF8);
+                if (!File.Exists(BackupPath))
+                {
+                    error = "файл бэкапа не найден";
+                    return false;
+                }
+
+                lines = File.ReadAllLines(BackupPath, Encoding.UTF8);
                 int entries = 0;
                 int expectedCount = -1;
                 bool hasMeta = false;
+                string metaVersion = "";
+                string expectedSha = "";
+                List<string> hashLines = new List<string>();
 
                 for (int i = 0; i < lines.Length; i++)
                 {
                     string l = lines[i].Trim();
-                    if (l.StartsWith("META|")) hasMeta = true;
-                    else if (l.StartsWith("REG|") || l.StartsWith("PWR|")) entries++;
-                    else if (l.StartsWith("END|COUNT="))
+                    if (l.Length == 0) continue;
+
+                    if (l.StartsWith("META|"))
                     {
-                        int.TryParse(l.Substring(10), NumberStyles.Integer, CultureInfo.InvariantCulture, out expectedCount);
+                        hasMeta = true;
+                        metaVersion = l.Substring(5).Trim();
+                    }
+                    else if (l.StartsWith("SCHEME|"))
+                    {
+                        hashLines.Add(l);
+                    }
+                    else if (l.StartsWith("REG|") || l.StartsWith("PWR|"))
+                    {
+                        entries++;
+                        hashLines.Add(l);
+                    }
+                    else if (l.StartsWith("END|"))
+                    {
+                        string[] endParts = l.Split('|');
+                        for (int k = 1; k < endParts.Length; k++)
+                        {
+                            if (endParts[k].StartsWith("COUNT="))
+                            {
+                                int.TryParse(endParts[k].Substring(6), NumberStyles.Integer, CultureInfo.InvariantCulture, out expectedCount);
+                            }
+                            else if (endParts[k].StartsWith("SHA256="))
+                            {
+                                expectedSha = endParts[k].Substring(7).Trim();
+                                hasSha256 = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        error = "неизвестная строка в файле бэкапа";
+                        return false;
                     }
                 }
-                return hasMeta && expectedCount > 0 && entries == expectedCount;
+
+                if (!hasMeta || expectedCount <= 0 || entries != expectedCount)
+                {
+                    error = "нарушена структура или счётчик записей";
+                    return false;
+                }
+
+                if (hasSha256)
+                {
+                    string actualSha = ComputeBackupSha256(hashLines);
+                    if (!actualSha.Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = "контрольная сумма SHA-256 не совпадает";
+                        return false;
+                    }
+                }
+                else if (metaVersion.Equals("VERSION=" + VERSION, StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "отсутствует контрольная сумма SHA-256";
+                    return false;
+                }
+
+                return true;
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static bool HasValidBackup(out string error)
+        {
+            string[] lines;
+            bool hasSha;
+            return ValidateBackupFile(out lines, out hasSha, out error);
+        }
+
+        static bool EnsureBackupWithAclPrompt(out string error)
+        {
+            if (EnsureBackupExists(out error)) return true;
+
+            string secErr;
+            if (!ValidateExistingBackupSecurity(out secErr) && CanRepairBackupAcl())
+            {
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.WriteLine("\n  [!] " + secErr + ".");
+                Console.WriteLine("      Владелец — Администратор/SYSTEM, права ACL можно безопасно исправить.");
+                Console.ResetColor();
+                Console.Write("  Починить права доступа (ACL) папки бэкапа сейчас? [Y/N]: ");
+                if (IsYesInput(Console.ReadLine()))
+                {
+                    string repErr;
+                    if (TryRepairBackupAcl(out repErr))
+                    {
+                        Console.ForegroundColor = ConsoleColor.Green;
+                        Console.WriteLine("  Права доступа (ACL) исправлены.");
+                        Console.ResetColor();
+                        return EnsureBackupExists(out error);
+                    }
+                    error = repErr;
+                }
+            }
+            return false;
         }
 
         static bool EnsureBackupExists(out string error)
         {
             if (!EnsureBackupDirReady(out error)) return false;
-            if (HasValidBackup()) return true;
-            return SaveBackup(out error);
+
+            if (File.Exists(BackupPath))
+            {
+                string[] existingLines;
+                bool hasSha256;
+                if (!ValidateBackupFile(out existingLines, out hasSha256, out error))
+                {
+                    return false;
+                }
+                return SaveOrMergeBackup(existingLines, hasSha256, out error);
+            }
+
+            return SaveOrMergeBackup(null, false, out error);
         }
 
-        static bool SaveBackup(out string error)
+        static bool SaveOrMergeBackup(string[] existingLines, bool hadSha256, out string error)
         {
             error = "";
             string tmpPath = null;
@@ -3516,66 +4485,169 @@ namespace DerrtyOptimizer
             {
                 if (!EnsureBackupDirReady(out error)) return false;
 
-                List<string> lines = new List<string>();
-                lines.Add("META|VERSION=" + VERSION);
+                List<string> dataLines = new List<string>();
+                HashSet<string> existingPwrKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> existingRegKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool modified = (existingLines == null) || !hadSha256;
+                int entryCount = 0;
 
-                Guid scheme;
-                bool hasScheme = TryGetActiveSchemeGuid(out scheme);
-                if (hasScheme)
+                Guid legacyScheme = Guid.Empty;
+                bool hasLegacyScheme = false;
+
+                if (existingLines != null)
                 {
-                    lines.Add("SCHEME|" + scheme.ToString());
+                    for (int i = 0; i < existingLines.Length; i++)
+                    {
+                        string l = existingLines[i].Trim();
+                        if (l.StartsWith("SCHEME|"))
+                        {
+                            Guid g;
+                            if (Guid.TryParse(l.Substring(7).Trim(), out g))
+                            {
+                                legacyScheme = g;
+                                hasLegacyScheme = true;
+                            }
+                            break;
+                        }
+                    }
+
+                    for (int i = 0; i < existingLines.Length; i++)
+                    {
+                        string l = existingLines[i].Trim();
+                        if (l.Length == 0 || l.StartsWith("META|") || l.StartsWith("SCHEME|") || l.StartsWith("END|"))
+                            continue;
+
+                        string[] parts = l.Split('|');
+                        if (parts[0] == "PWR" && parts.Length == 5)
+                        {
+                            Guid schG, subG, setG;
+                            if (Guid.TryParse(parts[1], out schG) && Guid.TryParse(parts[2], out subG) && Guid.TryParse(parts[3], out setG))
+                            {
+                                string key = schG.ToString("D") + "|" + subG.ToString("D") + "|" + setG.ToString("D");
+                                if (existingPwrKeys.Add(key))
+                                {
+                                    dataLines.Add(l);
+                                    entryCount++;
+                                }
+                            }
+                        }
+                        else if (parts[0] == "PWR" && parts.Length == 4)
+                        {
+                            Guid subG, setG;
+                            if (Guid.TryParse(parts[1], out subG) && Guid.TryParse(parts[2], out setG))
+                            {
+                                if (hasLegacyScheme)
+                                {
+                                    string key = legacyScheme.ToString("D") + "|" + subG.ToString("D") + "|" + setG.ToString("D");
+                                    if (existingPwrKeys.Add(key))
+                                    {
+                                        dataLines.Add(string.Format("PWR|{0}|{1}|{2}|{3}",
+                                            legacyScheme.ToString("D"), subG.ToString("D"), setG.ToString("D"), parts[3]));
+                                        entryCount++;
+                                        modified = true;
+                                    }
+                                }
+                                else
+                                {
+                                    dataLines.Add(l);
+                                    entryCount++;
+                                }
+                            }
+                        }
+                        else if (parts[0] == "REG" && parts.Length == 6)
+                        {
+                            string key = parts[1] + "|" + parts[2] + "|" + parts[3];
+                            if (existingRegKeys.Add(key))
+                            {
+                                dataLines.Add(l);
+                                entryCount++;
+                            }
+                        }
+                    }
                 }
 
-                int entryCount = 0;
-                for (int i = 0; i < ManagedPowerSpecs.Length; i++)
+                Guid curScheme;
+                bool hasCurScheme = TryGetActiveSchemeGuid(out curScheme);
+                if (hasCurScheme)
                 {
-                    PowerSpec ps = ManagedPowerSpecs[i];
-                    uint val;
-                    if (hasScheme && TryReadPowerIndex(scheme, ps.SubGuid, ps.SetGuid, true, out val))
+                    string schStr = curScheme.ToString("D");
+                    for (int i = 0; i < ManagedPowerSpecs.Length; i++)
                     {
-                        lines.Add(string.Format("PWR|{0}|{1}|{2:X8}", ps.SubGuid.ToString(), ps.SetGuid.ToString(), val));
+                        PowerSpec ps = ManagedPowerSpecs[i];
+                        string subStr = ps.SubGuid.ToString("D");
+                        string setStr = ps.SetGuid.ToString("D");
+                        string key = schStr + "|" + subStr + "|" + setStr;
+                        if (existingPwrKeys.Contains(key)) continue;
+
+                        uint val;
+                        if (TryReadPowerIndex(curScheme, ps.SubGuid, ps.SetGuid, true, out val))
+                        {
+                            dataLines.Add(string.Format("PWR|{0}|{1}|{2}|{3:X8}", schStr, subStr, setStr, val));
+                        }
+                        else
+                        {
+                            dataLines.Add(string.Format("PWR|{0}|{1}|{2}|SKIP", schStr, subStr, setStr));
+                        }
+                        existingPwrKeys.Add(key);
+                        entryCount++;
+                        modified = true;
                     }
-                    else
-                    {
-                        lines.Add(string.Format("PWR|{0}|{1}|SKIP", ps.SubGuid.ToString(), ps.SetGuid.ToString()));
-                    }
-                    entryCount++;
                 }
 
                 for (int i = 0; i < ManagedRegSpecs.Length; i++)
                 {
                     RegSpec rs = ManagedRegSpecs[i];
                     string hiveTag = (rs.Hive == RegistryHive.LocalMachine) ? "HKLM" : "HKCU";
+                    string key = hiveTag + "|" + rs.SubKey + "|" + rs.ValueName;
+                    if (existingRegKeys.Contains(key)) continue;
+
                     string kindStr, valStr;
                     RegReadStatus st = TryReadRegTyped(rs.Hive, rs.SubKey, rs.ValueName, out kindStr, out valStr);
                     if (st == RegReadStatus.Found)
                     {
-                        lines.Add(string.Format("REG|{0}|{1}|{2}|{3}|{4}", hiveTag, rs.SubKey, rs.ValueName, kindStr, valStr));
+                        dataLines.Add(string.Format("REG|{0}|{1}|{2}|{3}|{4}", hiveTag, rs.SubKey, rs.ValueName, kindStr, valStr));
                     }
                     else if (st == RegReadStatus.NotFound)
                     {
-                        lines.Add(string.Format("REG|{0}|{1}|{2}|ABSENT|", hiveTag, rs.SubKey, rs.ValueName));
+                        dataLines.Add(string.Format("REG|{0}|{1}|{2}|ABSENT|", hiveTag, rs.SubKey, rs.ValueName));
                     }
                     else
                     {
-                        lines.Add(string.Format("REG|{0}|{1}|{2}|SKIP|", hiveTag, rs.SubKey, rs.ValueName));
+                        dataLines.Add(string.Format("REG|{0}|{1}|{2}|SKIP|", hiveTag, rs.SubKey, rs.ValueName));
                     }
+                    existingRegKeys.Add(key);
                     entryCount++;
+                    modified = true;
                 }
 
-                lines.Add("END|COUNT=" + entryCount.ToString(CultureInfo.InvariantCulture));
+                if (!modified)
+                {
+                    return true;
+                }
+
+                string shaHex = ComputeBackupSha256(dataLines);
+                List<string> outLines = new List<string>(dataLines.Count + 2);
+                outLines.Add("META|VERSION=" + VERSION);
+                for (int i = 0; i < dataLines.Count; i++) outLines.Add(dataLines[i]);
+                outLines.Add("END|COUNT=" + entryCount.ToString(CultureInfo.InvariantCulture) + "|SHA256=" + shaHex);
 
                 tmpPath = Path.Combine(BackupDir, "tmp_" + Path.GetRandomFileName() + ".bak");
                 using (FileStream fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (StreamWriter sw = new StreamWriter(fs, new UTF8Encoding(false)))
                 {
-                    for (int i = 0; i < lines.Count; i++) sw.WriteLine(lines[i]);
+                    for (int i = 0; i < outLines.Count; i++) sw.WriteLine(outLines[i]);
                     sw.Flush();
                     fs.Flush(true);
                 }
 
-                if (File.Exists(BackupPath)) File.Delete(BackupPath);
-                File.Move(tmpPath, BackupPath);
+                if (File.Exists(BackupPath))
+                {
+                    File.Replace(tmpPath, BackupPath, null, true);
+                }
+                else
+                {
+                    File.Move(tmpPath, BackupPath);
+                }
                 tmpPath = null;
                 return true;
             }
@@ -3597,15 +4669,14 @@ namespace DerrtyOptimizer
         {
             restored = 0;
             errors = 0;
-            Guid savedScheme = Guid.Empty;
-            bool hasSavedScheme = false;
+            Guid legacyScheme = Guid.Empty;
+            bool hasLegacyScheme = false;
+            bool anyPowerRestored = false;
             string[] lines;
+            bool hasSha;
+            string vErr;
 
-            try
-            {
-                lines = File.ReadAllLines(BackupPath, Encoding.UTF8);
-            }
-            catch
+            if (!ValidateBackupFile(out lines, out hasSha, out vErr))
             {
                 errors = 1;
                 return;
@@ -3613,13 +4684,14 @@ namespace DerrtyOptimizer
 
             for (int i = 0; i < lines.Length; i++)
             {
-                if (lines[i].StartsWith("SCHEME|"))
+                string l = lines[i].Trim();
+                if (l.StartsWith("SCHEME|"))
                 {
                     Guid g;
-                    if (Guid.TryParse(lines[i].Substring(7).Trim(), out g))
+                    if (Guid.TryParse(l.Substring(7).Trim(), out g))
                     {
-                        savedScheme = g;
-                        hasSavedScheme = true;
+                        legacyScheme = g;
+                        hasLegacyScheme = true;
                     }
                     else
                     {
@@ -3629,9 +4701,9 @@ namespace DerrtyOptimizer
                 }
             }
 
-            if (!hasSavedScheme)
+            if (!hasLegacyScheme)
             {
-                hasSavedScheme = TryGetActiveSchemeGuid(out savedScheme);
+                hasLegacyScheme = TryGetActiveSchemeGuid(out legacyScheme);
             }
 
             for (int i = 0; i < lines.Length; i++)
@@ -3642,24 +4714,42 @@ namespace DerrtyOptimizer
                 string[] parts = line.Split('|');
                 try
                 {
-                    if (parts[0] == "PWR" && parts.Length == 4)
+                    if (parts[0] == "PWR" && (parts.Length == 5 || parts.Length == 4))
                     {
+                        Guid targetScheme;
                         Guid subG, setG;
-                        if (!Guid.TryParse(parts[1], out subG) || !Guid.TryParse(parts[2], out setG))
-                        {
-                            errors++;
-                            continue;
-                        }
-                        if (!IsAllowedPowerSpec(subG, setG)) { errors++; continue; }
+                        string rawVal;
 
-                        string rawVal = parts[3];
+                        if (parts.Length == 5)
+                        {
+                            if (!Guid.TryParse(parts[1], out targetScheme) || !Guid.TryParse(parts[2], out subG) || !Guid.TryParse(parts[3], out setG))
+                            {
+                                errors++;
+                                continue;
+                            }
+                            rawVal = parts[4];
+                        }
+                        else
+                        {
+                            if (!hasLegacyScheme || !Guid.TryParse(parts[1], out subG) || !Guid.TryParse(parts[2], out setG))
+                            {
+                                errors++;
+                                continue;
+                            }
+                            targetScheme = legacyScheme;
+                            rawVal = parts[3];
+                        }
+
+                        if (!IsAllowedPowerSpec(subG, setG)) { errors++; continue; }
                         if (rawVal == "SKIP" || rawVal == "ABSENT") continue;
+                        if (!PowerSchemeExists(targetScheme)) continue;
 
                         uint pVal;
-                        if (hasSavedScheme && uint.TryParse(rawVal, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out pVal))
+                        if (uint.TryParse(rawVal, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out pVal))
                         {
-                            WritePowerAcOrThrow(savedScheme, subG, setG, pVal);
+                            WritePowerAcOrThrow(targetScheme, subG, setG, pVal);
                             restored++;
+                            anyPowerRestored = true;
                         }
                         else
                         {
@@ -3729,11 +4819,15 @@ namespace DerrtyOptimizer
                 }
             }
 
-            if (hasSavedScheme)
+            if (anyPowerRestored)
             {
-                if (!TryApplyActiveScheme(savedScheme))
+                Guid curScheme;
+                if (TryGetActiveSchemeGuid(out curScheme))
                 {
-                    errors++;
+                    if (!TryApplyActiveScheme(curScheme))
+                    {
+                        errors++;
+                    }
                 }
             }
             NotifyThemeChanged();
@@ -4175,12 +5269,39 @@ namespace DerrtyOptimizer
 
             try
             {
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT BatteryStatus FROM Win32_Battery"))
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT PCSystemType FROM Win32_ComputerSystem"))
                 using (ManagementObjectCollection col = s.Get())
                 {
                     foreach (ManagementObject mo in col)
                     {
-                        using (mo) { return true; }
+                        using (mo)
+                        {
+                            if (mo["PCSystemType"] != null)
+                            {
+                                int pt = Convert.ToInt32(mo["PCSystemType"]);
+                                if (pt == 2 || pt == 8) return true;
+                                if (pt == 1 || pt == 3 || pt == 4 || pt == 5 || pt == 6 || pt == 7) return false;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT Name, Caption, Description FROM Win32_Battery"))
+                using (ManagementObjectCollection col = s.Get())
+                {
+                    foreach (ManagementObject mo in col)
+                    {
+                        using (mo)
+                        {
+                            string info = ((mo["Name"] ?? "") + " " + (mo["Caption"] ?? "") + " " + (mo["Description"] ?? "")).ToUpperInvariant();
+                            if (info.IndexOf("UPS", StringComparison.Ordinal) >= 0 || info.IndexOf("ИБП", StringComparison.Ordinal) >= 0)
+                                continue;
+                            return true;
+                        }
                     }
                 }
             }
@@ -4249,7 +5370,14 @@ namespace DerrtyOptimizer
 
         static string RunCmdEx(string exePath, string args, int timeoutMs, out int exitCode)
         {
+            string err;
+            return RunCmdFull(exePath, args, timeoutMs, out exitCode, out err);
+        }
+
+        static string RunCmdFull(string exePath, string args, int timeoutMs, out int exitCode, out string stdErr)
+        {
             exitCode = -1;
+            stdErr = "";
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(exePath, args);
@@ -4267,6 +5395,7 @@ namespace DerrtyOptimizer
                 }
 
                 StringBuilder outBuf = new StringBuilder();
+                StringBuilder errBuf = new StringBuilder();
                 using (Process p = Process.Start(psi))
                 {
                     if (p == null) return "";
@@ -4274,7 +5403,10 @@ namespace DerrtyOptimizer
                     {
                         if (e.Data != null) outBuf.AppendLine(e.Data);
                     };
-                    p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { };
+                    p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) errBuf.AppendLine(e.Data);
+                    };
                     p.BeginOutputReadLine();
                     p.BeginErrorReadLine();
 
@@ -4284,15 +5416,30 @@ namespace DerrtyOptimizer
                         try { p.WaitForExit(2000); } catch { }
                         try { p.CancelOutputRead(); } catch { }
                         try { p.CancelErrorRead(); } catch { }
+                        stdErr = errBuf.ToString();
                         return outBuf.ToString();
                     }
 
                     p.WaitForExit();
                     exitCode = p.ExitCode;
+                    stdErr = errBuf.ToString();
                     return outBuf.ToString();
                 }
             }
             catch { return ""; }
+        }
+
+        static string TrimLinesRight(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string[] lines = text.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
+            StringBuilder sb = new StringBuilder(text.Length);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (i > 0) sb.AppendLine();
+                sb.Append(lines[i].TrimEnd());
+            }
+            return sb.ToString().Trim();
         }
 
         static void RunLive(string exePath, string args)
