@@ -1,0 +1,869 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32;
+
+namespace DerrtyOptimizer
+{
+    partial class Program
+    {
+        // ==================== [10] БЭКАП И ОТКАТ ====================
+        static void MenuBackupAndRollback()
+        {
+            UiCore.BeginScreen("БЭКАП, ОТКАТ И ТОЧКА ВОССТАНОВЛЕНИЯ");
+
+            string secErr;
+            bool secOk = ValidateExistingBackupSecurity(out secErr);
+            bool canRepairAcl = !secOk && CanRepairBackupAcl();
+            string valErr = "";
+            bool hasValid = secOk && HasValidBackup(out valErr);
+
+            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Откатить настройки оптимизатора (вернуть как было)", UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Создать точку восстановления Windows", UiCore.TEXT_PRIMARY, false);
+            if (canRepairAcl)
+            {
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.SEM_WARN) + " Починить права доступа (ACL) папки бэкапа", UiCore.SEM_WARN, false);
+            }
+            UiCore.WriteLine("    [0] Назад в меню", UiCore.TEXT_SECONDARY, false);
+
+            List<AdviceItem> tips = new List<AdviceItem>();
+            if (!secOk)
+            {
+                string aclMsg = "Папка или файл бэкапа не прошли проверку безопасности: " + secErr + ".";
+                if (canRepairAcl) aclMsg += " Владелец — Администратор/SYSTEM, нажми [3] для безопасной починки прав ACL.";
+                tips.Add(MakeTip("ОШИБКА ДОСТУПА", ConsoleColor.Red, aclMsg));
+            }
+            else if (hasValid)
+            {
+                tips.Add(MakeTip("ОТКАТ", ConsoleColor.Green, "Защищённая резервная копия найдена (" + BackupPath + "). Нажми [1], чтобы вернуть всё как было."));
+            }
+            else if (File.Exists(BackupPath))
+            {
+                tips.Add(MakeTip("ПОВРЕЖДЕНИЕ", ConsoleColor.Red, "Файл бэкапа повреждён (" + valErr + "). Откат заблокирован для защиты системы."));
+            }
+            else
+            {
+                tips.Add(MakeTip("ОТКАТ", ConsoleColor.Yellow, "Резервная копия ещё не создана — она появится автоматически при первом применении настроек в [1] или [9]."));
+            }
+            tips.Add(MakeTip("ТОЧКА WINDOWS", Accent, "Нажми [2] перед установкой новых драйверов или крупных обновлений — это полная страховка всей системы."));
+            DrawAdviceBox("СОВЕТ", tips);
+
+            UiCore.WritePrompt("Выбор");
+            string rawCh = Console.ReadLine();
+            if (rawCh == null) return;
+            string ch = rawCh.Trim();
+
+            if (ch == "1")
+            {
+                if (!secOk)
+                {
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Откат заблокирован проверкой безопасности: " + secErr, UiCore.SEM_ERR, true);
+                }
+                else if (!hasValid)
+                {
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Файл резервной копии не найден или повреждён" + (valErr.Length > 0 ? (" (" + valErr + ").") : "."), UiCore.SEM_WARN, false);
+                }
+                else
+                {
+                    int restored, errors;
+                    RestoreBackup(out restored, out errors);
+                    UiCore.WriteEmptyLine();
+                    if (restored > 0 && errors == 0)
+                    {
+                        UiCore.WriteLine(string.Format("  Успешно восстановлено параметров: {0}. Перезагрузи систему для полного применения.", restored), UiCore.SEM_OK, true);
+                    }
+                    else if (restored > 0)
+                    {
+                        UiCore.WriteLine(string.Format("  Восстановлено: {0}, ошибок: {1}. Перезагрузи систему.", restored, errors), UiCore.SEM_WARN, true);
+                    }
+                    else
+                    {
+                        UiCore.WriteLine("  Не удалось восстановить параметры (ошибок: " + errors + ").", UiCore.SEM_ERR, true);
+                    }
+                }
+            }
+            else if (ch == "2")
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Включаю Защиту системы (если выключена) и создаю точку восстановления для " + SystemDriveRoot + "...", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  Это может занять 10-30 секунд...", UiCore.TEXT_SECONDARY, false);
+
+                string safeDrive = SystemDriveRoot.Replace("'", "");
+                string psArgs = "-NoProfile -Command \"$ErrorActionPreference='Stop'; $w=$null; " +
+                    "Enable-ComputerRestore -Drive '" + safeDrive + "'; " +
+                    "Checkpoint-Computer -Description 'DERRTY Optimizer Backup' -RestorePointType 'MODIFY_SETTINGS' -WarningVariable w; " +
+                    "if ($w -and $w.Count -gt 0) { Write-Output ('WARN:' + ($w -join ' ')); exit 2 }; " +
+                    "Write-Output 'RP_OK'\"";
+
+                int rpCode;
+                string rpErr;
+                string rpOut = RunCmdFull(ExePowerShell, psArgs, 120000, out rpCode, out rpErr).Trim();
+
+                if (rpCode == 0 && rpOut.IndexOf("RP_OK", StringComparison.Ordinal) >= 0)
+                {
+                    UiCore.WriteLine("  Точка восстановления Windows успешно создана!", UiCore.SEM_OK, true);
+                }
+                else if (rpCode == 2)
+                {
+                    string warnText = rpOut;
+                    int wi = warnText.IndexOf("WARN:", StringComparison.Ordinal);
+                    if (wi >= 0) warnText = warnText.Substring(wi + 5).Trim();
+                    UiCore.WriteLine("  Точка восстановления не создана (ограничение Windows: не чаще 1 раза в 24 ч.):", UiCore.SEM_WARN, true);
+                    if (warnText.Length > 0) UiCore.WriteLine("  " + warnText, UiCore.SEM_WARN, false);
+                }
+                else
+                {
+                    string detail = !string.IsNullOrEmpty(rpErr.Trim()) ? rpErr.Trim() : rpOut;
+                    UiCore.WriteLine("  Не удалось создать точку восстановления (код " + rpCode + ").", UiCore.SEM_ERR, true);
+                    if (detail.Length > 0) UiCore.WriteLine("  " + detail, UiCore.SEM_ERR, false);
+                }
+            }
+            else if (ch == "3" && canRepairAcl)
+            {
+                string repErr;
+                UiCore.WriteEmptyLine();
+                if (TryRepairBackupAcl(out repErr))
+                {
+                    UiCore.WriteLine("  Права доступа (ACL) папки и файла бэкапа успешно исправлены!", UiCore.SEM_OK, true);
+                }
+                else
+                {
+                    UiCore.WriteLine("  Не удалось починить права доступа: " + repErr, UiCore.SEM_ERR, true);
+                }
+            }
+
+            Pause();
+        }
+
+        static bool IsPrivilegedSid(IdentityReference idRef)
+        {
+            SecurityIdentifier sid = idRef as SecurityIdentifier;
+            if (sid == null) return false;
+            return sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) ||
+                   sid.IsWellKnown(WellKnownSidType.LocalSystemSid);
+        }
+
+        static bool HasNonAdminWriteRules(FileSystemSecurity fsSec)
+        {
+            const uint DANGEROUS_RIGHTS =
+                (uint)(FileSystemRights.WriteData |
+                       FileSystemRights.AppendData |
+                       FileSystemRights.WriteExtendedAttributes |
+                       FileSystemRights.DeleteSubdirectoriesAndFiles |
+                       FileSystemRights.WriteAttributes |
+                       FileSystemRights.Delete |
+                       FileSystemRights.ChangePermissions |
+                       FileSystemRights.TakeOwnership) |
+                0x10000000u | // GENERIC_ALL
+                0x40000000u;  // GENERIC_WRITE
+
+            AuthorizationRuleCollection rules = fsSec.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            foreach (AuthorizationRule r in rules)
+            {
+                FileSystemAccessRule far = r as FileSystemAccessRule;
+                if (far == null) continue;
+                if (far.AccessControlType != AccessControlType.Allow) continue;
+                if ((far.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
+                if (IsPrivilegedSid(far.IdentityReference)) continue;
+                if ((((uint)far.FileSystemRights) & DANGEROUS_RIGHTS) != 0)
+                    return true;
+            }
+            return false;
+        }
+
+        static bool ValidateExistingBackupSecurity(out string error)
+        {
+            error = "";
+            try
+            {
+                if (Directory.Exists(BackupDir))
+                {
+                    if (HasReparsePointInPath(BackupDir))
+                    {
+                        error = "обнаружен ReparsePoint в пути бэкапа";
+                        return false;
+                    }
+                    DirectorySecurity ds = Directory.GetAccessControl(BackupDir);
+                    if (!IsPrivilegedSid(ds.GetOwner(typeof(SecurityIdentifier))))
+                    {
+                        error = "владелец папки бэкапа не Administrators/SYSTEM";
+                        return false;
+                    }
+                    if (HasNonAdminWriteRules(ds))
+                    {
+                        error = "папка бэкапа доступна на запись обычным пользователям";
+                        return false;
+                    }
+                }
+
+                if (File.Exists(BackupPath))
+                {
+                    if ((File.GetAttributes(BackupPath) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        error = "файл бэкапа является ссылкой (ReparsePoint)";
+                        return false;
+                    }
+                    FileSecurity fs = File.GetAccessControl(BackupPath);
+                    if (!IsPrivilegedSid(fs.GetOwner(typeof(SecurityIdentifier))))
+                    {
+                        error = "владелец файла бэкапа не Administrators/SYSTEM";
+                        return false;
+                    }
+                    if (HasNonAdminWriteRules(fs))
+                    {
+                        error = "файл бэкапа доступен на запись обычным пользователям";
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static bool CanRepairBackupAcl()
+        {
+            try
+            {
+                if (!Directory.Exists(BackupDir)) return false;
+                if (HasReparsePointInPath(BackupDir)) return false;
+                DirectorySecurity ds = Directory.GetAccessControl(BackupDir);
+                if (!IsPrivilegedSid(ds.GetOwner(typeof(SecurityIdentifier)))) return false;
+
+                if (File.Exists(BackupPath))
+                {
+                    if ((File.GetAttributes(BackupPath) & FileAttributes.ReparsePoint) != 0) return false;
+                    FileSecurity fs = File.GetAccessControl(BackupPath);
+                    if (!IsPrivilegedSid(fs.GetOwner(typeof(SecurityIdentifier)))) return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static bool TryRepairBackupAcl(out string error)
+        {
+            error = "";
+            try
+            {
+                if (!CanRepairBackupAcl())
+                {
+                    error = "починка возможна только при владельце Administrators/SYSTEM и без ReparsePoint";
+                    return false;
+                }
+
+                SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+
+                DirectorySecurity ds = new DirectorySecurity();
+                ds.SetOwner(admins);
+                ds.SetAccessRuleProtection(true, false);
+                ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                Directory.SetAccessControl(BackupDir, ds);
+
+                if (File.Exists(BackupPath))
+                {
+                    FileSecurity fs = new FileSecurity();
+                    fs.SetOwner(admins);
+                    fs.SetAccessRuleProtection(true, false);
+                    fs.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+                    fs.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+                    File.SetAccessControl(BackupPath, fs);
+                }
+
+                return ValidateExistingBackupSecurity(out error);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static bool EnsureBackupDirReady(out string error)
+        {
+            error = "";
+            try
+            {
+                if (!Directory.Exists(BackupDir))
+                {
+                    if (HasReparsePointInPath(Path.GetDirectoryName(BackupDir)))
+                    {
+                        error = "обнаружен ReparsePoint в ProgramData";
+                        return false;
+                    }
+                    SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                    SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                    DirectorySecurity ds = new DirectorySecurity();
+                    ds.SetOwner(admins);
+                    ds.SetAccessRuleProtection(true, false);
+                    ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                    ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                    Directory.CreateDirectory(BackupDir, ds);
+                }
+                return ValidateExistingBackupSecurity(out error);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static string ComputeBackupSha256(List<string> dataLines)
+        {
+            StringBuilder payload = new StringBuilder();
+            for (int i = 0; i < dataLines.Count; i++)
+            {
+                payload.Append(dataLines[i]);
+                payload.Append('\n');
+            }
+            byte[] bytes = Encoding.UTF8.GetBytes(payload.ToString());
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(bytes);
+                StringBuilder hex = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    hex.Append(hash[i].ToString("X2", CultureInfo.InvariantCulture));
+                }
+                return hex.ToString();
+            }
+        }
+
+        static bool ValidateBackupFile(out string[] lines, out bool hasSha256, out string error)
+        {
+            lines = null;
+            hasSha256 = false;
+            error = "";
+            try
+            {
+                if (!File.Exists(BackupPath))
+                {
+                    error = "файл бэкапа не найден";
+                    return false;
+                }
+
+                lines = File.ReadAllLines(BackupPath, Encoding.UTF8);
+                int entries = 0;
+                int expectedCount = -1;
+                bool hasMeta = false;
+                string metaVersion = "";
+                string expectedSha = "";
+                List<string> hashLines = new List<string>();
+
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string l = lines[i].Trim();
+                    if (l.Length == 0) continue;
+
+                    if (l.StartsWith("META|"))
+                    {
+                        hasMeta = true;
+                        metaVersion = l.Substring(5).Trim();
+                    }
+                    else if (l.StartsWith("SCHEME|"))
+                    {
+                        hashLines.Add(l);
+                    }
+                    else if (l.StartsWith("REG|") || l.StartsWith("PWR|"))
+                    {
+                        entries++;
+                        hashLines.Add(l);
+                    }
+                    else if (l.StartsWith("END|"))
+                    {
+                        string[] endParts = l.Split('|');
+                        for (int k = 1; k < endParts.Length; k++)
+                        {
+                            if (endParts[k].StartsWith("COUNT="))
+                            {
+                                int.TryParse(endParts[k].Substring(6), NumberStyles.Integer, CultureInfo.InvariantCulture, out expectedCount);
+                            }
+                            else if (endParts[k].StartsWith("SHA256="))
+                            {
+                                expectedSha = endParts[k].Substring(7).Trim();
+                                hasSha256 = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        error = "неизвестная строка в файле бэкапа";
+                        return false;
+                    }
+                }
+
+                if (!hasMeta || expectedCount <= 0 || entries != expectedCount)
+                {
+                    error = "нарушена структура или счётчик записей";
+                    return false;
+                }
+
+                if (hasSha256)
+                {
+                    string actualSha = ComputeBackupSha256(hashLines);
+                    if (!actualSha.Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = "контрольная сумма SHA-256 не совпадает";
+                        return false;
+                    }
+                }
+                else if (metaVersion.Equals("VERSION=" + APP_VERSION, StringComparison.OrdinalIgnoreCase) ||
+                         metaVersion.Equals("VERSION=0.7v", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "отсутствует контрольная сумма SHA-256";
+                    return false;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static bool HasValidBackup(out string error)
+        {
+            string[] lines;
+            bool hasSha;
+            return ValidateBackupFile(out lines, out hasSha, out error);
+        }
+
+        static bool EnsureBackupWithAclPrompt(out string error)
+        {
+            if (EnsureBackupExists(out error)) return true;
+
+            string secErr;
+            if (!ValidateExistingBackupSecurity(out secErr) && CanRepairBackupAcl())
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  [!] " + secErr + ".", UiCore.SEM_WARN, true);
+                UiCore.WriteLine("      Владелец — Администратор/SYSTEM, права ACL можно безопасно исправить.", UiCore.SEM_WARN, false);
+                UiCore.WriteInlinePrompt("Починить права доступа (ACL) папки бэкапа сейчас? [Y/N]: ");
+                if (IsYesInput(Console.ReadLine()))
+                {
+                    string repErr;
+                    if (TryRepairBackupAcl(out repErr))
+                    {
+                        UiCore.WriteLine("  Права доступа (ACL) исправлены.", UiCore.SEM_OK, true);
+                        return EnsureBackupExists(out error);
+                    }
+                    error = repErr;
+                }
+            }
+            return false;
+        }
+
+        static bool EnsureBackupExists(out string error)
+        {
+            if (!EnsureBackupDirReady(out error)) return false;
+
+            if (File.Exists(BackupPath))
+            {
+                string[] existingLines;
+                bool hasSha256;
+                if (!ValidateBackupFile(out existingLines, out hasSha256, out error))
+                {
+                    return false;
+                }
+                return SaveOrMergeBackup(existingLines, hasSha256, out error);
+            }
+
+            return SaveOrMergeBackup(null, false, out error);
+        }
+
+        static bool SaveOrMergeBackup(string[] existingLines, bool hadSha256, out string error)
+        {
+            error = "";
+            string tmpPath = null;
+            try
+            {
+                if (!EnsureBackupDirReady(out error)) return false;
+
+                List<string> dataLines = new List<string>();
+                HashSet<string> existingPwrKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> existingRegKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool modified = (existingLines == null) || !hadSha256;
+                int entryCount = 0;
+
+                Guid legacyScheme = Guid.Empty;
+                bool hasLegacyScheme = false;
+
+                if (existingLines != null)
+                {
+                    for (int i = 0; i < existingLines.Length; i++)
+                    {
+                        string l = existingLines[i].Trim();
+                        if (l.StartsWith("SCHEME|"))
+                        {
+                            Guid g;
+                            if (Guid.TryParse(l.Substring(7).Trim(), out g))
+                            {
+                                legacyScheme = g;
+                                hasLegacyScheme = true;
+                            }
+                            break;
+                        }
+                    }
+
+                    for (int i = 0; i < existingLines.Length; i++)
+                    {
+                        string l = existingLines[i].Trim();
+                        if (l.Length == 0 || l.StartsWith("META|") || l.StartsWith("SCHEME|") || l.StartsWith("END|"))
+                            continue;
+
+                        string[] parts = l.Split('|');
+                        if (parts[0] == "PWR" && parts.Length == 5)
+                        {
+                            Guid schG, subG, setG;
+                            if (Guid.TryParse(parts[1], out schG) && Guid.TryParse(parts[2], out subG) && Guid.TryParse(parts[3], out setG))
+                            {
+                                string key = schG.ToString("D") + "|" + subG.ToString("D") + "|" + setG.ToString("D");
+                                if (existingPwrKeys.Add(key))
+                                {
+                                    dataLines.Add(l);
+                                    entryCount++;
+                                }
+                            }
+                        }
+                        else if (parts[0] == "PWR" && parts.Length == 4)
+                        {
+                            Guid subG, setG;
+                            if (Guid.TryParse(parts[1], out subG) && Guid.TryParse(parts[2], out setG))
+                            {
+                                if (hasLegacyScheme)
+                                {
+                                    string key = legacyScheme.ToString("D") + "|" + subG.ToString("D") + "|" + setG.ToString("D");
+                                    if (existingPwrKeys.Add(key))
+                                    {
+                                        dataLines.Add(string.Format("PWR|{0}|{1}|{2}|{3}",
+                                            legacyScheme.ToString("D"), subG.ToString("D"), setG.ToString("D"), parts[3]));
+                                        entryCount++;
+                                        modified = true;
+                                    }
+                                }
+                                else
+                                {
+                                    dataLines.Add(l);
+                                    entryCount++;
+                                }
+                            }
+                        }
+                        else if (parts[0] == "REG" && parts.Length == 6)
+                        {
+                            string key = parts[1] + "|" + parts[2] + "|" + parts[3];
+                            if (existingRegKeys.Add(key))
+                            {
+                                dataLines.Add(l);
+                                entryCount++;
+                            }
+                        }
+                    }
+                }
+
+                Guid curScheme;
+                bool hasCurScheme = TryGetActiveSchemeGuid(out curScheme);
+                if (hasCurScheme)
+                {
+                    string schStr = curScheme.ToString("D");
+                    for (int i = 0; i < ManagedPowerSpecs.Length; i++)
+                    {
+                        PowerSpec ps = ManagedPowerSpecs[i];
+                        string subStr = ps.SubGuid.ToString("D");
+                        string setStr = ps.SetGuid.ToString("D");
+                        string key = schStr + "|" + subStr + "|" + setStr;
+                        if (existingPwrKeys.Contains(key)) continue;
+
+                        uint val;
+                        if (TryReadPowerIndex(curScheme, ps.SubGuid, ps.SetGuid, true, out val))
+                        {
+                            dataLines.Add(string.Format("PWR|{0}|{1}|{2}|{3:X8}", schStr, subStr, setStr, val));
+                        }
+                        else
+                        {
+                            dataLines.Add(string.Format("PWR|{0}|{1}|{2}|SKIP", schStr, subStr, setStr));
+                        }
+                        existingPwrKeys.Add(key);
+                        entryCount++;
+                        modified = true;
+                    }
+                }
+
+                for (int i = 0; i < ManagedRegSpecs.Length; i++)
+                {
+                    RegSpec rs = ManagedRegSpecs[i];
+                    string hiveTag = (rs.Hive == RegistryHive.LocalMachine) ? "HKLM" : "HKCU";
+                    string key = hiveTag + "|" + rs.SubKey + "|" + rs.ValueName;
+                    if (existingRegKeys.Contains(key)) continue;
+
+                    string kindStr, valStr;
+                    RegReadStatus st = TryReadRegTyped(rs.Hive, rs.SubKey, rs.ValueName, out kindStr, out valStr);
+                    if (st == RegReadStatus.Found)
+                    {
+                        dataLines.Add(string.Format("REG|{0}|{1}|{2}|{3}|{4}", hiveTag, rs.SubKey, rs.ValueName, kindStr, valStr));
+                    }
+                    else if (st == RegReadStatus.NotFound)
+                    {
+                        dataLines.Add(string.Format("REG|{0}|{1}|{2}|ABSENT|", hiveTag, rs.SubKey, rs.ValueName));
+                    }
+                    else
+                    {
+                        dataLines.Add(string.Format("REG|{0}|{1}|{2}|SKIP|", hiveTag, rs.SubKey, rs.ValueName));
+                    }
+                    existingRegKeys.Add(key);
+                    entryCount++;
+                    modified = true;
+                }
+
+                if (!modified)
+                {
+                    return true;
+                }
+
+                string shaHex = ComputeBackupSha256(dataLines);
+                List<string> outLines = new List<string>(dataLines.Count + 2);
+                outLines.Add("META|VERSION=" + APP_VERSION);
+                for (int i = 0; i < dataLines.Count; i++) outLines.Add(dataLines[i]);
+                outLines.Add("END|COUNT=" + entryCount.ToString(CultureInfo.InvariantCulture) + "|SHA256=" + shaHex);
+
+                tmpPath = Path.Combine(BackupDir, "tmp_" + Path.GetRandomFileName() + ".bak");
+                using (FileStream fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (StreamWriter sw = new StreamWriter(fs, new UTF8Encoding(false)))
+                {
+                    for (int i = 0; i < outLines.Count; i++) sw.WriteLine(outLines[i]);
+                    sw.Flush();
+                    fs.Flush(true);
+                }
+
+                if (File.Exists(BackupPath))
+                {
+                    File.Replace(tmpPath, BackupPath, null, true);
+                }
+                else
+                {
+                    File.Move(tmpPath, BackupPath);
+                }
+                tmpPath = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tmpPath))
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
+            }
+        }
+
+        static void RestoreBackup(out int restored, out int errors)
+        {
+            restored = 0;
+            errors = 0;
+            Guid legacyScheme = Guid.Empty;
+            bool hasLegacyScheme = false;
+            bool anyPowerRestored = false;
+            string[] lines;
+            bool hasSha;
+            string vErr;
+
+            if (!ValidateBackupFile(out lines, out hasSha, out vErr))
+            {
+                errors = 1;
+                return;
+            }
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string l = lines[i].Trim();
+                if (l.StartsWith("SCHEME|"))
+                {
+                    Guid g;
+                    if (Guid.TryParse(l.Substring(7).Trim(), out g))
+                    {
+                        legacyScheme = g;
+                        hasLegacyScheme = true;
+                    }
+                    else
+                    {
+                        errors++;
+                    }
+                    break;
+                }
+            }
+
+            if (!hasLegacyScheme)
+            {
+                hasLegacyScheme = TryGetActiveSchemeGuid(out legacyScheme);
+            }
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0 || line.StartsWith("META|") || line.StartsWith("SCHEME|") || line.StartsWith("END|")) continue;
+
+                string[] parts = line.Split('|');
+                try
+                {
+                    if (parts[0] == "PWR" && (parts.Length == 5 || parts.Length == 4))
+                    {
+                        Guid targetScheme;
+                        Guid subG, setG;
+                        string rawVal;
+
+                        if (parts.Length == 5)
+                        {
+                            if (!Guid.TryParse(parts[1], out targetScheme) || !Guid.TryParse(parts[2], out subG) || !Guid.TryParse(parts[3], out setG))
+                            {
+                                errors++;
+                                continue;
+                            }
+                            rawVal = parts[4];
+                        }
+                        else
+                        {
+                            if (!hasLegacyScheme || !Guid.TryParse(parts[1], out subG) || !Guid.TryParse(parts[2], out setG))
+                            {
+                                errors++;
+                                continue;
+                            }
+                            targetScheme = legacyScheme;
+                            rawVal = parts[3];
+                        }
+
+                        if (!IsAllowedPowerSpec(subG, setG)) { errors++; continue; }
+                        if (rawVal == "SKIP" || rawVal == "ABSENT") continue;
+                        if (!PowerSchemeExists(targetScheme)) continue;
+
+                        uint pVal;
+                        if (uint.TryParse(rawVal, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out pVal))
+                        {
+                            WritePowerAcOrThrow(targetScheme, subG, setG, pVal);
+                            restored++;
+                            anyPowerRestored = true;
+                        }
+                        else
+                        {
+                            errors++;
+                        }
+                    }
+                    else if (parts[0] == "REG" && parts.Length == 6)
+                    {
+                        RegistryHive hive;
+                        if (parts[1] == "HKLM") hive = RegistryHive.LocalMachine;
+                        else if (parts[1] == "HKCU") hive = RegistryHive.CurrentUser;
+                        else { errors++; continue; }
+
+                        string subKey = parts[2];
+                        string valName = parts[3];
+                        string kindStr = parts[4];
+                        string valData = parts[5];
+
+                        if (!IsAllowedRegSpec(hive, subKey, valName)) { errors++; continue; }
+                        if (kindStr == "SKIP") continue;
+
+                        if (kindStr == "ABSENT")
+                        {
+                            DeleteRegValue(hive, subKey, valName);
+                            restored++;
+                        }
+                        else if (kindStr == "DWord")
+                        {
+                            int iv;
+                            if (int.TryParse(valData, NumberStyles.Integer, CultureInfo.InvariantCulture, out iv))
+                            {
+                                SetRegInt(hive, subKey, valName, iv);
+                                restored++;
+                            }
+                            else errors++;
+                        }
+                        else if (kindStr == "QWord")
+                        {
+                            long lv;
+                            if (long.TryParse(valData, NumberStyles.Integer, CultureInfo.InvariantCulture, out lv))
+                            {
+                                SetRegQWord(hive, subKey, valName, lv);
+                                restored++;
+                            }
+                            else errors++;
+                        }
+                        else if (kindStr == "StringB64" || kindStr == "ExpandStringB64")
+                        {
+                            string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(valData));
+                            RegistryValueKind rk = (kindStr == "ExpandStringB64") ? RegistryValueKind.ExpandString : RegistryValueKind.String;
+                            SetRegStrKind(hive, subKey, valName, decoded, rk);
+                            restored++;
+                        }
+                        else
+                        {
+                            errors++;
+                        }
+                    }
+                    else
+                    {
+                        errors++;
+                    }
+                }
+                catch
+                {
+                    errors++;
+                }
+            }
+
+            if (anyPowerRestored)
+            {
+                Guid curScheme;
+                if (TryGetActiveSchemeGuid(out curScheme))
+                {
+                    if (!TryApplyActiveScheme(curScheme))
+                    {
+                        errors++;
+                    }
+                }
+            }
+            NotifyThemeChanged();
+        }
+
+        static bool IsAllowedPowerSpec(Guid sub, Guid set)
+        {
+            for (int i = 0; i < ManagedPowerSpecs.Length; i++)
+            {
+                if (ManagedPowerSpecs[i].SubGuid == sub && ManagedPowerSpecs[i].SetGuid == set)
+                    return true;
+            }
+            return false;
+        }
+
+        static bool IsAllowedRegSpec(RegistryHive hive, string subKey, string valName)
+        {
+            for (int i = 0; i < ManagedRegSpecs.Length; i++)
+            {
+                if (ManagedRegSpecs[i].Hive == hive &&
+                    ManagedRegSpecs[i].SubKey.Equals(subKey, StringComparison.OrdinalIgnoreCase) &&
+                    ManagedRegSpecs[i].ValueName.Equals(valName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+}
