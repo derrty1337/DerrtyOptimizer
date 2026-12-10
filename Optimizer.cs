@@ -103,17 +103,1016 @@ namespace DerrtyOptimizer
         public bool IsPci;
     }
 
+    struct Rgb
+    {
+        public byte R;
+        public byte G;
+        public byte B;
+
+        public Rgb(byte r, byte g, byte b)
+        {
+            R = r;
+            G = g;
+            B = b;
+        }
+    }
+
+    class UiTheme
+    {
+        public string Name;
+        public string HudTitle;
+        public Rgb Accent;
+        public Rgb[] LogoGradient;
+        public Rgb BgActiveCard;
+        public ConsoleColor FallbackAccent;
+
+        public UiTheme(
+            string name,
+            string hudTitle,
+            Rgb accent,
+            Rgb[] logoGradient,
+            Rgb bgActiveCard,
+            ConsoleColor fallbackAccent)
+        {
+            Name = name;
+            HudTitle = hudTitle;
+            Accent = accent;
+            LogoGradient = logoGradient;
+            BgActiveCard = bgActiveCard;
+            FallbackAccent = fallbackAccent;
+        }
+    }
+
+    class StartupItem
+    {
+        public int Index;
+        public string Name;
+        public string Command;
+        public string SourceTag;
+        public RegistryHive ApprovedHive;
+        public string ApprovedSubKey;
+        public string ApprovedValueName;
+        public bool IsEnabled;
+        public bool IsSystem;
+    }
+
+    static class UiCore
+    {
+        private const int STD_OUTPUT_HANDLE = -11;
+        private const uint ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004u;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetStdHandle(int nStdHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
+
+        private static readonly Regex AnsiRegex = new Regex("\u001b\\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);
+
+        public const string RESET_ALL = "\u001b[0m";
+        public const string BOLD_SEQ  = "\u001b[1m";
+        public const string NORM_SEQ  = "\u001b[22m";
+        public const string CLEAR_EOL = "\u001b[K";
+
+        // Геометрия сетки: 84 символа окно (+ 2 пробела гладкой тени справа при достаточной ширине)
+        public const int OUTER_WIDTH = 84;
+        public const int PANEL_INNER = 82;
+        public const int CARD_WIDE   = 78;
+        public const int CARD_HALF   = 37;
+
+        // Двойная внешняя рамка с разделителем (одинаковый вид в Windows Terminal и conhost)
+        public const char BOX_TL = '\u2554'; // ╔
+        public const char BOX_H  = '\u2550'; // ═
+        public const char BOX_TR = '\u2557'; // ╗
+        public const char BOX_V  = '\u2551'; // ║
+        public const char BOX_BL = '\u255A'; // ╚
+        public const char BOX_BR = '\u255D'; // ╝
+        public const char BOX_SL = '\u255F'; // ╟
+        public const char BOX_SR = '\u2562'; // ╢
+
+        // Тонкие внутренние рамки карточек
+        public const char TH_TL = '\u250C'; // ┌
+        public const char TH_H  = '\u2500'; // ─
+        public const char TH_TR = '\u2510'; // ┐
+        public const char TH_V  = '\u2502'; // │
+        public const char TH_BL = '\u2514'; // └
+        public const char TH_BR = '\u2518'; // ┘
+
+        // Безопасные моноширинные глифы (Unicode-escape, без ▓▒░)
+        public const char CH_FULL  = '\u2588'; // █
+        public const char CH_UP    = '\u2580'; // ▀
+        public const char CH_LOW   = '\u2584'; // ▄
+        public const char CH_LEFT  = '\u258C'; // ▌
+        public const char CH_RIGHT = '\u2590'; // ▐
+        public const char CH_SQ    = '\u25A0'; // ■
+        public const char CH_ARROW = '\u2192'; // →
+        public const char CH_DASH  = '\u2014'; // —
+        public const char CH_BUL   = '\u2022'; // •
+        public const char CH_DAQ   = '\u00BB'; // »
+
+        // Палитра поверхностей (гладкие тени BG_SHADOW без ▓▒░)
+        public static readonly Rgb BG_CANVAS      = new Rgb(14, 18, 27);   // #0E121B
+        public static readonly Rgb BG_SHADOW      = new Rgb(6, 8, 13);     // #06080D
+        public static readonly Rgb BG_PANEL       = new Rgb(19, 25, 38);   // #131926
+        public static readonly Rgb BG_CARD        = new Rgb(26, 34, 51);   // #1A2233
+        public static readonly Rgb BORDER_MUTED   = new Rgb(42, 52, 71);   // #2A3447
+        public static readonly Rgb TEXT_PRIMARY   = new Rgb(230, 237, 243);// #E6EDF3
+        public static readonly Rgb TEXT_SECONDARY = new Rgb(124, 136, 158);// #7C889E
+
+        // Семантические цвета статусов
+        public static readonly Rgb SEM_OK   = new Rgb(16, 185, 129);
+        public static readonly Rgb SEM_WARN = new Rgb(245, 158, 11);
+        public static readonly Rgb SEM_ERR  = new Rgb(244, 63, 94);
+        public static readonly Rgb SEM_INFO = new Rgb(56, 189, 248);
+
+        // 4 адаптивные темы с плавным 5-ступенчатым градиентом логотипа
+        public static readonly UiTheme ThemeStartHub = new UiTheme(
+            "START HUB",
+            "OPTIMIZER // START HUB",
+            new Rgb(56, 189, 248),
+            new Rgb[]
+            {
+                new Rgb(165, 243, 252),
+                new Rgb(103, 232, 249),
+                new Rgb(56, 189, 248),
+                new Rgb(14, 165, 233),
+                new Rgb(2, 132, 199)
+            },
+            new Rgb(20, 41, 59),
+            ConsoleColor.Cyan);
+
+        public static readonly UiTheme ThemeDesktop = new UiTheme(
+            "DESKTOP",
+            "OPTIMIZER // DESKTOP",
+            new Rgb(217, 70, 239),
+            new Rgb[]
+            {
+                new Rgb(245, 208, 254),
+                new Rgb(232, 121, 249),
+                new Rgb(217, 70, 239),
+                new Rgb(192, 38, 211),
+                new Rgb(147, 51, 234)
+            },
+            new Rgb(40, 24, 54),
+            ConsoleColor.Magenta);
+
+        public static readonly UiTheme ThemeLaptop = new UiTheme(
+            "LAPTOP",
+            "OPTIMIZER // LAPTOP",
+            new Rgb(245, 158, 11),
+            new Rgb[]
+            {
+                new Rgb(254, 240, 138),
+                new Rgb(251, 191, 36),
+                new Rgb(245, 158, 11),
+                new Rgb(217, 119, 6),
+                new Rgb(180, 83, 9)
+            },
+            new Rgb(44, 34, 20),
+            ConsoleColor.Yellow);
+
+        public static readonly UiTheme ThemeBenchmark = new UiTheme(
+            "BENCHMARK HUB",
+            "OPTIMIZER // BENCHMARK HUB",
+            new Rgb(16, 185, 129),
+            new Rgb[]
+            {
+                new Rgb(167, 243, 208),
+                new Rgb(52, 211, 153),
+                new Rgb(16, 185, 129),
+                new Rgb(5, 150, 105),
+                new Rgb(4, 120, 87)
+            },
+            new Rgb(18, 43, 37),
+            ConsoleColor.Green);
+
+        // Эталонный 5-строчный логотип OPTIMIZER (ровно 62 символа в каждой строке, Unicode-escape)
+        private static readonly string[] LOGO_LINES = new string[]
+        {
+            " \u2584\u2588\u2588\u2588\u2588\u2584  \u2588\u2588\u2588\u2588\u2588\u2588\u2584 \u2588\u2588\u2588\u2588\u2588\u2588 \u2588\u2588 \u2588\u2588\u2588   \u2588\u2588\u2588 \u2588\u2588 \u2588\u2588\u2588\u2588\u2588\u2588\u2588 \u2588\u2588\u2588\u2588\u2588\u2588 \u2588\u2588\u2588\u2588\u2588\u2588\u2584",
+            "\u2588\u2588\u2580  \u2580\u2588\u2588 \u2588\u2588   \u2588\u2588   \u2588\u2588   \u2588\u2588 \u2588\u2588\u2588\u2588 \u2588\u2588\u2588\u2588 \u2588\u2588    \u2584\u2588\u2588\u2580 \u2588\u2588     \u2588\u2588   \u2588\u2588",
+            "\u2588\u2588    \u2588\u2588 \u2588\u2588\u2588\u2588\u2588\u2588\u2580   \u2588\u2588   \u2588\u2588 \u2588\u2588 \u2588\u2588\u2588 \u2588\u2588 \u2588\u2588   \u2584\u2588\u2588\u2580  \u2588\u2588\u2588\u2588\u2588  \u2588\u2588\u2588\u2588\u2588\u2588\u2580",
+            "\u2588\u2588\u2584  \u2584\u2588\u2588 \u2588\u2588        \u2588\u2588   \u2588\u2588 \u2588\u2588  \u2588  \u2588\u2588 \u2588\u2588  \u2584\u2588\u2588\u2580   \u2588\u2588     \u2588\u2588  \u2580\u2588\u2588",
+            " \u2580\u2588\u2588\u2588\u2588\u2580  \u2588\u2588        \u2588\u2588   \u2588\u2588 \u2588\u2588     \u2588\u2588 \u2588\u2588 \u2588\u2588\u2588\u2588\u2588\u2588\u2588 \u2588\u2588\u2588\u2588\u2588\u2588 \u2588\u2588   \u2588\u2588"
+        };
+
+        public static bool TrueColorEnabled = false;
+        public static UiTheme CurrentTheme = ThemeStartHub;
+
+        public static int CurrentPadLeft = 0;
+        public static bool CurrentDrawShadow = false;
+
+        public static string VersionTag
+        {
+            get
+            {
+                string raw = Program.APP_VERSION;
+                if (raw.EndsWith("v", StringComparison.OrdinalIgnoreCase))
+                    return "v" + raw.Substring(0, raw.Length - 1);
+                return "v" + raw;
+            }
+        }
+
+        public static bool EnableTrueColor()
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+            // ВАЖНО: Console.InputEncoding НЕ трогать (оставить системный OEM для кириллицы в .NET 4.8)
+
+            try
+            {
+                IntPtr handle = GetStdHandle(STD_OUTPUT_HANDLE);
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                {
+                    TrueColorEnabled = false;
+                    return false;
+                }
+
+                uint mode;
+                if (!GetConsoleMode(handle, out mode))
+                {
+                    TrueColorEnabled = false;
+                    return false;
+                }
+
+                mode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+                TrueColorEnabled = SetConsoleMode(handle, mode);
+                return TrueColorEnabled;
+            }
+            catch
+            {
+                TrueColorEnabled = false;
+                return false;
+            }
+        }
+
+        public static void SetTheme(UiTheme theme)
+        {
+            CurrentTheme = theme ?? ThemeStartHub;
+        }
+
+        public static void ResetForExit()
+        {
+            try
+            {
+                if (TrueColorEnabled) Console.Write(RESET_ALL);
+                Console.ResetColor();
+            }
+            catch { }
+        }
+
+        public static void ShutdownConsole()
+        {
+            try
+            {
+                if (TrueColorEnabled)
+                {
+                    Console.Write(RESET_ALL + "\u001b[2J\u001b[3J\u001b[H");
+                }
+                Console.ResetColor();
+                if (!TrueColorEnabled)
+                {
+                    Console.Clear();
+                }
+            }
+            catch { }
+        }
+
+        public static string Fg(int r, int g, int b)
+        {
+            if (!TrueColorEnabled) return "";
+            return string.Format("\u001b[38;2;{0};{1};{2}m", r, g, b);
+        }
+
+        public static string Fg(Rgb c)
+        {
+            return Fg(c.R, c.G, c.B);
+        }
+
+        public static string Bg(int r, int g, int b)
+        {
+            if (!TrueColorEnabled) return "";
+            return string.Format("\u001b[48;2;{0};{1};{2}m", r, g, b);
+        }
+
+        public static string Bg(Rgb c)
+        {
+            return Bg(c.R, c.G, c.B);
+        }
+
+        public static string Bold()
+        {
+            return TrueColorEnabled ? BOLD_SEQ : "";
+        }
+
+        public static string Normal()
+        {
+            return TrueColorEnabled ? NORM_SEQ : "";
+        }
+
+        public static string CanvasBase()
+        {
+            if (!TrueColorEnabled) return "";
+            return NORM_SEQ + Bg(BG_CANVAS) + Fg(TEXT_PRIMARY);
+        }
+
+        public static string CanvasEol()
+        {
+            if (!TrueColorEnabled) return Environment.NewLine;
+            return NORM_SEQ + Bg(BG_CANVAS) + Fg(TEXT_PRIMARY) + CLEAR_EOL + "\r\n";
+        }
+
+        public static string StripAnsi(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return AnsiRegex.Replace(text, "");
+        }
+
+        public static int VisibleLength(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            return AnsiRegex.Replace(text, "").Length;
+        }
+
+        public static string PadRightAnsi(string text, int totalWidth)
+        {
+            if (text == null) text = "";
+            int len = VisibleLength(text);
+            if (len >= totalWidth) return text;
+            return text + new string(' ', totalWidth - len);
+        }
+
+        public static string PadCenterAnsi(string text, int totalWidth)
+        {
+            if (text == null) text = "";
+            int len = VisibleLength(text);
+            if (len >= totalWidth) return text;
+            int left = (totalWidth - len) / 2;
+            int right = totalWidth - len - left;
+            return new string(' ', left) + text + new string(' ', right);
+        }
+
+        public static string TruncatePlain(string text, int maxLen)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            if (maxLen <= 0) return "";
+            if (text.Length <= maxLen) return text;
+            if (maxLen <= 3) return text.Substring(0, maxLen);
+            return text.Substring(0, maxLen - 3) + "...";
+        }
+
+        public static void ComputeLayout(int frameBodyRows, bool centerVertically, out int padLeft, out int padTop, out bool drawShadow)
+        {
+            int winW = 94;
+            int winH = 34;
+            try
+            {
+                winW = Console.WindowWidth;
+                winH = Console.WindowHeight;
+            }
+            catch { }
+
+            drawShadow = TrueColorEnabled && (winW >= OUTER_WIDTH + 2);
+            int totalWidth = OUTER_WIDTH + (drawShadow ? 2 : 0);
+            padLeft = Math.Max(0, (winW - totalWidth) / 2);
+
+            if (centerVertically)
+            {
+                int totalFrameHeight = frameBodyRows + (drawShadow ? 1 : 0) + 2;
+                padTop = Math.Max(0, (winH - totalFrameHeight) / 2);
+            }
+            else
+            {
+                padTop = 1;
+            }
+
+            CurrentPadLeft = padLeft;
+            CurrentDrawShadow = drawShadow;
+        }
+
+        public static string LeftMargin()
+        {
+            return (CurrentPadLeft > 0) ? new string(' ', CurrentPadLeft) : "";
+        }
+
+        public static void BeginFrame(StringBuilder sb, int frameBodyRows, bool centerVertically)
+        {
+            int padLeft, padTop;
+            bool drawShadow;
+            ComputeLayout(frameBodyRows, centerVertically, out padLeft, out padTop, out drawShadow);
+
+            if (TrueColorEnabled)
+            {
+                sb.Append(NORM_SEQ);
+                sb.Append(Bg(BG_CANVAS));
+                sb.Append(Fg(TEXT_PRIMARY));
+                sb.Append("\u001b[2J\u001b[3J\u001b[H");
+            }
+            else
+            {
+                Console.Clear();
+            }
+
+            for (int i = 0; i < padTop; i++)
+            {
+                sb.Append(CanvasEol());
+            }
+        }
+
+        public static void FlushFrame(StringBuilder sb)
+        {
+            string payload = sb.ToString();
+            if (TrueColorEnabled)
+            {
+                Console.Write(payload);
+            }
+            else
+            {
+                Console.Write(StripAnsi(payload));
+            }
+        }
+
+        public static void RestoreCanvasState()
+        {
+            if (TrueColorEnabled)
+            {
+                Console.Write(CanvasBase());
+            }
+            else
+            {
+                Console.ResetColor();
+            }
+        }
+
+        public static Rgb ResolveSemanticColor(ConsoleColor cc, ConsoleColor currentFallbackAccent)
+        {
+            if (cc == currentFallbackAccent) return CurrentTheme.Accent;
+            switch (cc)
+            {
+                case ConsoleColor.Green:       return SEM_OK;
+                case ConsoleColor.Yellow:      return SEM_WARN;
+                case ConsoleColor.Red:         return SEM_ERR;
+                case ConsoleColor.Cyan:        return SEM_INFO;
+                case ConsoleColor.Magenta:     return ThemeDesktop.Accent;
+                case ConsoleColor.White:       return TEXT_PRIMARY;
+                case ConsoleColor.Gray:        return TEXT_PRIMARY;
+                case ConsoleColor.DarkGray:    return TEXT_SECONDARY;
+                default:                       return CurrentTheme.Accent;
+            }
+        }
+
+        private static ConsoleColor NearestFallbackColor(Rgb c)
+        {
+            if (c.R == TEXT_PRIMARY.R && c.G == TEXT_PRIMARY.G && c.B == TEXT_PRIMARY.B) return ConsoleColor.White;
+            if (c.R == TEXT_SECONDARY.R && c.G == TEXT_SECONDARY.G && c.B == TEXT_SECONDARY.B) return ConsoleColor.DarkGray;
+            if (c.R == SEM_OK.R && c.G == SEM_OK.G && c.B == SEM_OK.B) return ConsoleColor.Green;
+            if (c.R == SEM_WARN.R && c.G == SEM_WARN.G && c.B == SEM_WARN.B) return ConsoleColor.Yellow;
+            if (c.R == SEM_ERR.R && c.G == SEM_ERR.G && c.B == SEM_ERR.B) return ConsoleColor.Red;
+            if (c.R == SEM_INFO.R && c.G == SEM_INFO.G && c.B == SEM_INFO.B) return ConsoleColor.Cyan;
+            return CurrentTheme.FallbackAccent;
+        }
+
+        public static void WriteLine(string text, Rgb fg, bool bold)
+        {
+            string raw = text ?? "";
+            string prefix = LeftMargin();
+            string outText;
+            if (raw.StartsWith("\r"))
+            {
+                outText = "\r" + prefix + raw.Substring(1);
+            }
+            else
+            {
+                outText = prefix + raw;
+            }
+
+            if (TrueColorEnabled)
+            {
+                Console.Write(
+                    (bold ? BOLD_SEQ : NORM_SEQ) +
+                    Bg(BG_CANVAS) +
+                    Fg(fg) +
+                    outText +
+                    CanvasEol());
+            }
+            else
+            {
+                Console.ForegroundColor = NearestFallbackColor(fg);
+                Console.WriteLine(StripAnsi(outText));
+                Console.ResetColor();
+            }
+        }
+
+        public static void WriteLine(string text)
+        {
+            WriteLine(text, TEXT_PRIMARY, false);
+        }
+
+        public static void WriteEmptyLine()
+        {
+            if (TrueColorEnabled)
+            {
+                Console.Write(CanvasEol());
+            }
+            else
+            {
+                Console.WriteLine();
+            }
+        }
+
+        public static void Write(string text, Rgb fg, bool bold)
+        {
+            string raw = text ?? "";
+            string prefix = LeftMargin();
+            string outText = raw.StartsWith("\r") ? ("\r" + prefix + raw.Substring(1)) : (prefix + raw);
+
+            if (TrueColorEnabled)
+            {
+                Console.Write(
+                    (bold ? BOLD_SEQ : NORM_SEQ) +
+                    Bg(BG_CANVAS) +
+                    Fg(fg) +
+                    outText +
+                    NORM_SEQ +
+                    Bg(BG_CANVAS) +
+                    Fg(TEXT_PRIMARY));
+            }
+            else
+            {
+                Console.ForegroundColor = NearestFallbackColor(fg);
+                Console.Write(StripAnsi(outText));
+                Console.ResetColor();
+            }
+        }
+
+        public static void WritePrompt(string promptText)
+        {
+            string pad = LeftMargin();
+            if (TrueColorEnabled)
+            {
+                Console.Write(
+                    CanvasEol() +
+                    Bg(BG_CANVAS) +
+                    pad +
+                    BOLD_SEQ + Fg(CurrentTheme.Accent) + CH_DAQ + " " +
+                    NORM_SEQ + Fg(TEXT_PRIMARY) + promptText +
+                    Fg(CurrentTheme.Accent) + " > " +
+                    Fg(TEXT_PRIMARY));
+            }
+            else
+            {
+                Console.WriteLine();
+                Console.ForegroundColor = CurrentTheme.FallbackAccent;
+                Console.Write(pad + CH_DAQ + " " + promptText + " > ");
+                Console.ResetColor();
+            }
+        }
+
+        public static void WriteInlinePrompt(string promptText)
+        {
+            string pad = LeftMargin();
+            if (TrueColorEnabled)
+            {
+                Console.Write(
+                    Bg(BG_CANVAS) +
+                    pad +
+                    BOLD_SEQ + Fg(CurrentTheme.Accent) + CH_DAQ + " " +
+                    NORM_SEQ + Fg(TEXT_PRIMARY) + promptText);
+            }
+            else
+            {
+                Console.ForegroundColor = CurrentTheme.FallbackAccent;
+                Console.Write(pad + CH_DAQ + " " + promptText);
+                Console.ResetColor();
+            }
+        }
+
+        private static void AppendRightShadow(StringBuilder sb)
+        {
+            if (CurrentDrawShadow)
+            {
+                sb.Append(Bg(BG_SHADOW));
+                sb.Append("  ");
+            }
+        }
+
+        public static void AppendBottomShadow(StringBuilder sb)
+        {
+            if (!CurrentDrawShadow) return;
+            sb.Append(Bg(BG_CANVAS));
+            sb.Append(' ', CurrentPadLeft + 2);
+            sb.Append(Bg(BG_SHADOW));
+            sb.Append(' ', OUTER_WIDTH);
+            sb.Append(CanvasEol());
+        }
+
+        public static void AppendHudTop(StringBuilder sb, UiTheme theme, string leftTitle)
+        {
+            string ver = VersionTag;
+            string rightTag =
+                Fg(theme.Accent) + "[" +
+                Fg(TEXT_PRIMARY) + Bold() + " DERRTY " +
+                Normal() + Fg(theme.Accent) + CH_BUL +
+                Fg(TEXT_PRIMARY) + Bold() + " " + ver + " " +
+                Normal() + Fg(theme.Accent) + "]" +
+                new string(BOX_H, 3) + BOX_TR;
+
+            int rightVis = VisibleLength(rightTag);
+            int maxLeftText = OUTER_WIDTH - rightVis - 8;
+            if (maxLeftText < 8) maxLeftText = 8;
+            string safeTitle = TruncatePlain(leftTitle ?? "", maxLeftText);
+
+            string leftTag =
+                Fg(theme.Accent) + BOX_TL + BOX_H + BOX_H + "[" +
+                Fg(TEXT_PRIMARY) + Bold() + " " + safeTitle + " " + Normal() +
+                Fg(theme.Accent) + "]";
+
+            int fill = OUTER_WIDTH - VisibleLength(leftTag) - rightVis;
+            if (fill < 1) fill = 1;
+
+            sb.Append(Bg(BG_CANVAS));
+            sb.Append(LeftMargin());
+            sb.Append(Bg(BG_PANEL));
+            sb.Append(leftTag);
+            sb.Append(Fg(theme.Accent));
+            sb.Append(BOX_H, fill);
+            sb.Append(rightTag);
+            sb.Append(CanvasEol());
+        }
+
+        public static void AppendHudBottom(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText)
+        {
+            string leftPart;
+            if (!string.IsNullOrEmpty(leftNavKey))
+            {
+                leftPart =
+                    Fg(theme.Accent) + BOX_BL + BOX_H + BOX_H +
+                    "[ " + Bold() + Fg(TEXT_PRIMARY) + leftNavKey + Normal() + Fg(theme.Accent) + " ] " +
+                    Fg(TEXT_SECONDARY) + leftNavLabel + " ";
+            }
+            else if (!string.IsNullOrEmpty(leftNavLabel))
+            {
+                leftPart =
+                    Fg(theme.Accent) + BOX_BL + BOX_H + BOX_H + "[ " +
+                    Fg(TEXT_SECONDARY) + leftNavLabel +
+                    Fg(theme.Accent) + " ]";
+            }
+            else
+            {
+                leftPart = Fg(theme.Accent) + BOX_BL.ToString();
+            }
+
+            string rightPart;
+            if (!string.IsNullOrEmpty(rightTagText))
+            {
+                rightPart =
+                    Fg(theme.Accent) + "[ " +
+                    Fg(TEXT_SECONDARY) + rightTagText +
+                    Fg(theme.Accent) + " ]" +
+                    new string(BOX_H, 4) + BOX_BR;
+            }
+            else
+            {
+                rightPart = Fg(theme.Accent) + BOX_BR.ToString();
+            }
+
+            int fill = OUTER_WIDTH - VisibleLength(leftPart) - VisibleLength(rightPart);
+            if (fill < 1) fill = 1;
+
+            sb.Append(Bg(BG_CANVAS));
+            sb.Append(LeftMargin());
+            sb.Append(Bg(BG_PANEL));
+            sb.Append(leftPart);
+            sb.Append(Fg(theme.Accent));
+            sb.Append(BOX_H, fill);
+            sb.Append(rightPart);
+            AppendRightShadow(sb);
+            sb.Append(CanvasEol());
+            AppendBottomShadow(sb);
+        }
+
+        public static void AppendPanelRow(StringBuilder sb, UiTheme theme, string innerContent)
+        {
+            sb.Append(Bg(BG_CANVAS));
+            sb.Append(LeftMargin());
+            sb.Append(Bg(BG_PANEL));
+            sb.Append(Fg(theme.Accent));
+            sb.Append(BOX_V);
+            sb.Append(Bg(BG_PANEL));
+            sb.Append(Fg(TEXT_PRIMARY));
+            sb.Append(PadRightAnsi(innerContent, PANEL_INNER));
+            sb.Append(Normal());
+            sb.Append(Bg(BG_PANEL));
+            sb.Append(Fg(theme.Accent));
+            sb.Append(BOX_V);
+            AppendRightShadow(sb);
+            sb.Append(CanvasEol());
+        }
+
+        public static void AppendPanelEmpty(StringBuilder sb, UiTheme theme)
+        {
+            AppendPanelRow(sb, theme, "");
+        }
+
+        public static void AppendLogoBlock(StringBuilder sb, UiTheme theme, string hwLine)
+        {
+            // Ровно 1 пустая строка над логотипом
+            AppendPanelEmpty(sb, theme);
+
+            // 5 строк логотипа (62 символа + по 10 пробелов слева и справа = 82)
+            string sidePad = new string(' ', 10);
+            for (int i = 0; i < LOGO_LINES.Length; i++)
+            {
+                Rgb rowColor = (theme.LogoGradient != null && i < theme.LogoGradient.Length)
+                    ? theme.LogoGradient[i]
+                    : theme.Accent;
+                string inner = sidePad + Fg(rowColor) + Bg(BG_PANEL) + LOGO_LINES[i] + sidePad;
+                AppendPanelRow(sb, theme, inner);
+            }
+
+            // Ровно 1 пустая строка под логотипом
+            AppendPanelEmpty(sb, theme);
+
+            // Полноценная линия разделителя железа: ╟──[ SYS ]── <hw> ───...───╢ (ровно 84 символа)
+            AppendSysDivider(sb, theme, hwLine);
+
+            // Ровно 1 пустая строка воздуха под разделителем до карточек
+            AppendPanelEmpty(sb, theme);
+        }
+
+        public static void AppendSysDivider(StringBuilder sb, UiTheme theme, string hwLine)
+        {
+            string hw = string.IsNullOrEmpty(hwLine) ? "Система Windows" : hwLine;
+            // ╟(1) + ──(2) + [ SYS ](7) + ── (3) + hw + " "(1) + ─(min 2) + ╢(1) = 17 + hw.Length <= 84 => max 67
+            const int maxHw = OUTER_WIDTH - 17;
+            hw = TruncatePlain(hw, maxHw);
+
+            string leftPart =
+                Fg(theme.Accent) + BOX_SL +
+                Fg(BORDER_MUTED) + TH_H + TH_H +
+                Fg(theme.Accent) + "[" + Bold() + Fg(TEXT_PRIMARY) + " SYS " + Normal() + Fg(theme.Accent) + "]" +
+                Fg(BORDER_MUTED) + TH_H + TH_H + " " +
+                Fg(TEXT_SECONDARY) + hw + " ";
+
+            int fill = OUTER_WIDTH - VisibleLength(leftPart) - 1;
+            if (fill < 1) fill = 1;
+
+            sb.Append(Bg(BG_CANVAS));
+            sb.Append(LeftMargin());
+            sb.Append(Bg(BG_PANEL));
+            sb.Append(leftPart);
+            sb.Append(Fg(BORDER_MUTED));
+            sb.Append(TH_H, fill);
+            sb.Append(Fg(theme.Accent));
+            sb.Append(BOX_SR);
+            AppendRightShadow(sb);
+            sb.Append(CanvasEol());
+        }
+
+        public static void AppendWideCardTop(StringBuilder sb, UiTheme theme, string titlePrefix, string titleText)
+        {
+            string head;
+            if (!string.IsNullOrEmpty(titlePrefix))
+            {
+                head =
+                    Fg(BORDER_MUTED) + TH_TL + TH_H + TH_H +
+                    Fg(theme.Accent) + "[ " + Bold() + titlePrefix + Normal() + Fg(theme.Accent) + " ] " +
+                    Bold() + Fg(TEXT_PRIMARY) + titleText + Normal() + " ";
+            }
+            else
+            {
+                head =
+                    Fg(BORDER_MUTED) + TH_TL + TH_H + TH_H +
+                    Fg(BORDER_MUTED) + "[" + Bold() + Fg(TEXT_PRIMARY) + " " + titleText + " " + Normal() + Fg(BORDER_MUTED) + "]";
+            }
+
+            int fill = CARD_WIDE - VisibleLength(head) - 1;
+            if (fill < 1) fill = 1;
+
+            string inner =
+                "  " +
+                Bg(BG_CARD) + head +
+                Fg(BORDER_MUTED) + new string(TH_H, fill) + TH_TR +
+                Bg(BG_PANEL) + "  ";
+            AppendPanelRow(sb, theme, inner);
+        }
+
+        public static void AppendWideCardRow(StringBuilder sb, UiTheme theme, string content)
+        {
+            string inner =
+                "  " +
+                Bg(BG_CARD) + Fg(BORDER_MUTED) + TH_V +
+                Bg(BG_CARD) + Fg(TEXT_PRIMARY) + PadRightAnsi(content, CARD_WIDE - 2) +
+                Normal() + Bg(BG_CARD) + Fg(BORDER_MUTED) + TH_V +
+                Bg(BG_PANEL) + "  ";
+            AppendPanelRow(sb, theme, inner);
+        }
+
+        public static void AppendWideCardBottom(StringBuilder sb, UiTheme theme)
+        {
+            string inner =
+                "  " +
+                Bg(BG_CARD) + Fg(BORDER_MUTED) + TH_BL + new string(TH_H, CARD_WIDE - 2) + TH_BR +
+                Bg(BG_PANEL) + "  ";
+            AppendPanelRow(sb, theme, inner);
+        }
+
+        private static string BuildHalfCardTop(UiTheme theme, string numKey, string label, bool active, string badge)
+        {
+            if (active)
+            {
+                string leftPart =
+                    Fg(theme.Accent) + BOX_TL + BOX_H + BOX_H +
+                    "[ " + Bold() + Fg(TEXT_PRIMARY) + numKey + Normal() + Fg(theme.Accent) + " ] " +
+                    Bold() + Fg(TEXT_PRIMARY) + label + Normal() + " ";
+
+                string rightPart;
+                if (!string.IsNullOrEmpty(badge))
+                {
+                    rightPart =
+                        Fg(theme.Accent) + "[ " + Bold() + badge + Normal() + Fg(theme.Accent) + " ]" +
+                        BOX_H + BOX_H + BOX_TR;
+                }
+                else
+                {
+                    rightPart = Fg(theme.Accent) + BOX_TR.ToString();
+                }
+
+                int fill = CARD_HALF - VisibleLength(leftPart) - VisibleLength(rightPart);
+                if (fill < 1) fill = 1;
+
+                return Bg(theme.BgActiveCard) + leftPart + Fg(theme.Accent) + new string(BOX_H, fill) + rightPart;
+            }
+            else
+            {
+                string leftPart =
+                    Fg(BORDER_MUTED) + TH_TL + TH_H + TH_H +
+                    Fg(theme.Accent) + "[ " + Bold() + numKey + Normal() + Fg(theme.Accent) + " ] " +
+                    Bold() + Fg(TEXT_PRIMARY) + label + Normal() + " ";
+
+                int fill = CARD_HALF - VisibleLength(leftPart) - 1;
+                if (fill < 1) fill = 1;
+
+                return Bg(BG_CARD) + leftPart + Fg(BORDER_MUTED) + new string(TH_H, fill) + TH_TR;
+            }
+        }
+
+        private static string BuildHalfCardRow(UiTheme theme, string text, Rgb textColor, bool bold, bool active)
+        {
+            Rgb bgCol = active ? theme.BgActiveCard : BG_CARD;
+            string leftBar = active ? (Fg(theme.Accent) + CH_LEFT) : (Fg(BORDER_MUTED) + TH_V);
+            string rightBar = active ? (Fg(theme.Accent) + BOX_V) : (Fg(BORDER_MUTED) + TH_V);
+
+            string body = "  " + (bold ? Bold() : Normal()) + Fg(textColor) + PadRightAnsi(text ?? "", CARD_HALF - 4);
+            return Bg(bgCol) + leftBar + Bg(bgCol) + body + Normal() + Bg(bgCol) + rightBar;
+        }
+
+        private static string BuildHalfCardBottom(UiTheme theme, bool active)
+        {
+            if (active)
+            {
+                return Bg(theme.BgActiveCard) + Fg(theme.Accent) + BOX_BL + new string(BOX_H, CARD_HALF - 2) + BOX_BR;
+            }
+            return Bg(BG_CARD) + Fg(BORDER_MUTED) + TH_BL + new string(TH_H, CARD_HALF - 2) + TH_BR;
+        }
+
+        public static void AppendHalfCardPair(
+            StringBuilder sb, UiTheme theme,
+            string leftKey, string leftLabel, string leftBadge, bool leftActive, string leftLine1, string leftLine2,
+            string rightKey, string rightLabel, string rightBadge, bool rightActive, string rightLine1, string rightLine2)
+        {
+            // Геометрия: 2 + 37 + 4 + 37 + 2 = 82
+            string gap = Bg(BG_PANEL) + "    ";
+
+            AppendPanelRow(sb, theme,
+                "  " + BuildHalfCardTop(theme, leftKey, leftLabel, leftActive, leftBadge) +
+                gap + BuildHalfCardTop(theme, rightKey, rightLabel, rightActive, rightBadge) +
+                Bg(BG_PANEL) + "  ");
+
+            // 1 пустая строка сверху внутри карточек
+            AppendPanelRow(sb, theme,
+                "  " + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, leftActive) +
+                gap + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, rightActive) +
+                Bg(BG_PANEL) + "  ");
+
+            AppendPanelRow(sb, theme,
+                "  " + BuildHalfCardRow(theme, leftLine1, TEXT_PRIMARY, leftActive, leftActive) +
+                gap + BuildHalfCardRow(theme, rightLine1, TEXT_PRIMARY, rightActive, rightActive) +
+                Bg(BG_PANEL) + "  ");
+
+            AppendPanelRow(sb, theme,
+                "  " + BuildHalfCardRow(theme, leftLine2, TEXT_SECONDARY, false, leftActive) +
+                gap + BuildHalfCardRow(theme, rightLine2, TEXT_SECONDARY, false, rightActive) +
+                Bg(BG_PANEL) + "  ");
+
+            // 1 пустая строка снизу внутри карточек
+            AppendPanelRow(sb, theme,
+                "  " + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, leftActive) +
+                gap + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, rightActive) +
+                Bg(BG_PANEL) + "  ");
+
+            AppendPanelRow(sb, theme,
+                "  " + BuildHalfCardBottom(theme, leftActive) +
+                gap + BuildHalfCardBottom(theme, rightActive) +
+                Bg(BG_PANEL) + "  ");
+        }
+
+        public static void BeginScreen(string screenTitle)
+        {
+            StringBuilder sb = new StringBuilder(1024);
+            BeginFrame(sb, 3, false);
+            AppendHudTop(sb, CurrentTheme, CurrentTheme.HudTitle);
+            string inner = "  " + Fg(CurrentTheme.Accent) + CH_SQ + " " +
+                Bold() + Fg(TEXT_PRIMARY) + TruncatePlain(screenTitle ?? "", PANEL_INNER - 5) + Normal();
+            AppendPanelRow(sb, CurrentTheme, inner);
+            AppendHudBottom(sb, CurrentTheme, "", "", CurrentTheme.Name);
+            sb.Append(CanvasEol());
+            FlushFrame(sb);
+        }
+
+        public static void DrawResultBox(string title, string[] lines, Rgb borderRgb)
+        {
+            if (lines == null || lines.Length == 0) return;
+            StringBuilder sb = new StringBuilder(1024);
+            sb.Append(CanvasEol());
+
+            string topLeft = Fg(borderRgb) + BOX_TL + BOX_H + BOX_H + "[" +
+                Fg(TEXT_PRIMARY) + Bold() + " " + CH_SQ + " " + title + " " + Normal() +
+                Fg(borderRgb) + "]";
+            int fill = OUTER_WIDTH - VisibleLength(topLeft) - 1;
+            if (fill < 1) fill = 1;
+
+            sb.Append(Bg(BG_CANVAS) + LeftMargin() + Bg(BG_CARD));
+            sb.Append(topLeft);
+            sb.Append(Fg(borderRgb));
+            sb.Append(BOX_H, fill);
+            sb.Append(BOX_TR);
+            sb.Append(CanvasEol());
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                sb.Append(Bg(BG_CANVAS) + LeftMargin() + Bg(BG_CARD));
+                sb.Append(Fg(borderRgb) + BOX_V);
+                sb.Append(Bg(BG_CARD) + Fg(TEXT_PRIMARY));
+                sb.Append(PadCenterAnsi(lines[i] ?? "", PANEL_INNER));
+                sb.Append(Normal() + Bg(BG_CARD) + Fg(borderRgb) + BOX_V);
+                AppendRightShadow(sb);
+                sb.Append(CanvasEol());
+            }
+
+            sb.Append(Bg(BG_CANVAS) + LeftMargin() + Bg(BG_CARD));
+            sb.Append(Fg(borderRgb) + BOX_BL + new string(BOX_H, PANEL_INNER) + BOX_BR);
+            AppendRightShadow(sb);
+            sb.Append(CanvasEol());
+            AppendBottomShadow(sb);
+            FlushFrame(sb);
+        }
+
+        public static void DrawStandaloneCard(StringBuilder sb, string title, List<string> rows, Rgb accentRgb)
+        {
+            string topLeft = Fg(BORDER_MUTED) + TH_TL + TH_H + TH_H + "[" +
+                Fg(accentRgb) + Bold() + " " + CH_SQ + " " + title + " " + Normal() +
+                Fg(BORDER_MUTED) + "]";
+            int fill = OUTER_WIDTH - VisibleLength(topLeft) - 1;
+            if (fill < 1) fill = 1;
+
+            sb.Append(Bg(BG_CANVAS) + LeftMargin() + Bg(BG_CARD));
+            sb.Append(topLeft);
+            sb.Append(Fg(BORDER_MUTED));
+            sb.Append(TH_H, fill);
+            sb.Append(TH_TR);
+            sb.Append(CanvasEol());
+
+            int count = (rows != null) ? rows.Count : 0;
+            for (int i = 0; i < count; i++)
+            {
+                sb.Append(Bg(BG_CANVAS) + LeftMargin() + Bg(BG_CARD));
+                sb.Append(Fg(BORDER_MUTED) + TH_V);
+                sb.Append(Bg(BG_CARD) + Fg(TEXT_PRIMARY));
+                sb.Append(PadRightAnsi(rows[i] ?? "", PANEL_INNER));
+                sb.Append(Normal() + Bg(BG_CARD) + Fg(BORDER_MUTED) + TH_V);
+                AppendRightShadow(sb);
+                sb.Append(CanvasEol());
+            }
+
+            sb.Append(Bg(BG_CANVAS) + LeftMargin() + Bg(BG_CARD));
+            sb.Append(Fg(BORDER_MUTED) + TH_BL + new string(TH_H, PANEL_INNER) + TH_BR);
+            AppendRightShadow(sb);
+            sb.Append(CanvasEol());
+            AppendBottomShadow(sb);
+        }
+    }
+
     class Program
     {
-        const string VERSION = "0.7v";
-        const int BOX_INNER = 74;
-        const int COL_LEFT = 36;
-        const int COL_RIGHT = 37;
+        public const string APP_VERSION = "0.8v";
 
         const char CH_BLOCK = '\u2588';
-        const char CH_SHADE = '\u2591';
-        const char CH_DBLH  = '\u2550';
-        const char CH_LINEH = '\u2500';
+        const char CH_TRACK = '\u2500';
 
         static readonly string SystemDir = Environment.SystemDirectory;
         static readonly string SystemDriveRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
@@ -136,21 +1135,10 @@ namespace DerrtyOptimizer
         static bool ForceDesktopOverride = false;
         static bool HasModernStandby = false;
         static ConsoleColor Accent = ConsoleColor.Cyan;
-        static ConsoleColor SubAccent = ConsoleColor.DarkCyan;
         static string QuickHwLine = "";
 
         static volatile bool BenchRunning = false;
         static volatile bool BenchCancelled = false;
-
-        static readonly string[] LogoLines = new string[]
-        {
-            " ██████╗ ██████╗ ████████╗██╗███╗   ███╗██╗███████╗███████╗██████╗ ",
-            "██╔═══██╗██╔══██╗╚══██╔══╝██║████╗ ████║██║╚══███╔╝██╔════╝██╔══██╗",
-            "██║   ██║██████╔╝   ██║   ██║██╔████╔██║██║  ███╔╝ █████╗  ██████╔╝",
-            "██║   ██║██╔═══╝    ██║   ██║██║╚██╔╝██║██║ ███╔╝  ██╔══╝  ██╔══██╗",
-            "╚██████╔╝██║        ██║   ██║██║ ╚═╝ ██║██║███████╗███████╗██║  ██║",
-            " ╚═════╝ ╚═╝        ╚═╝   ╚═╝╚═╝     ╚═╝╚═╝╚══════╝╚══════╝╚═╝  ╚═╝"
-        };
 
         const string SUB_USB_STR   = "2a737441-1930-4402-8d77-b2bebba308a3";
         const string SET_USB_STR   = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226";
@@ -323,8 +1311,8 @@ namespace DerrtyOptimizer
 
         static void Main(string[] args)
         {
-            Console.OutputEncoding = Encoding.UTF8;
-            Console.Title = "Optimizer by DERRTY " + VERSION;
+            UiCore.EnableTrueColor();
+            Console.Title = "Optimizer by DERRTY " + APP_VERSION;
 
             Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e)
             {
@@ -332,6 +1320,10 @@ namespace DerrtyOptimizer
                 {
                     BenchCancelled = true;
                     e.Cancel = true;
+                }
+                else
+                {
+                    UiCore.ResetForExit();
                 }
             };
 
@@ -354,66 +1346,68 @@ namespace DerrtyOptimizer
                 }
                 catch
                 {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("  Для работы оптимизатора нужны права Администратора.");
-                    Console.ResetColor();
-                    Console.ReadKey(true);
+                    UiCore.WriteLine("  Для работы оптимизатора нужны права Администратора.", UiCore.SEM_ERR, true);
+                    ReadKeyFiltered();
+                    UiCore.ShutdownConsole();
                 }
                 return;
             }
 
-            LoadQuickHwInfo();
-            DetectedLaptop = DetectLaptop();
-            HasModernStandby = DetectModernStandby();
-
-            while (true)
+            try
             {
-                int startChoice = SelectDeviceProfile();
-                if (startChoice == 0)
-                {
-                    return;
-                }
-                if (startChoice == 3)
-                {
-                    Accent = ConsoleColor.Green;
-                    SubAccent = ConsoleColor.DarkGreen;
-                    Console.Title = "Optimizer by DERRTY " + VERSION + "  //  BENCHMARKS";
-                    MenuBenchmarks();
-                    continue;
-                }
+                LoadQuickHwInfo();
+                DetectedLaptop = DetectLaptop();
+                HasModernStandby = DetectModernStandby();
 
-                bool inMainMenu = true;
-                while (inMainMenu)
+                while (true)
                 {
-                    DrawMainMenu();
-                    Console.ForegroundColor = Accent;
-                    Console.Write("\n  Выберите пункт > ");
-                    Console.ResetColor();
-                    string rawChoice = Console.ReadLine();
-                    if (rawChoice == null) return;
-                    string choice = rawChoice.Trim();
-
-                    switch (choice)
+                    int startChoice = SelectDeviceProfile();
+                    if (startChoice == 0)
                     {
-                        case "1":  MenuOptimizationModes(); break;
-                        case "2":  MenuDisksAndSmart(); break;
-                        case "3":  MenuSystemInfo(); break;
-                        case "4":  MenuDismSfc(); break;
-                        case "5":  MenuTempCleaner(); break;
-                        case "6":  MenuNetworkCheck(); break;
-                        case "7":  MenuStartupAndProcesses(); break;
-                        case "8":  MenuMsiMode(); break;
-                        case "9":  MenuPowerAndTimer(); break;
-                        case "10": MenuBackupAndRollback(); break;
-                        case "0":  inMainMenu = false; break;
-                        default:
-                            Console.ForegroundColor = ConsoleColor.Red;
-                            Console.WriteLine("  Неверный пункт. Введи число от 0 до 10.");
-                            Console.ResetColor();
-                            Thread.Sleep(750);
-                            break;
+                        return;
+                    }
+                    if (startChoice == 3)
+                    {
+                        Accent = UiCore.ThemeBenchmark.FallbackAccent;
+                        UiCore.SetTheme(UiCore.ThemeBenchmark);
+                        Console.Title = "Optimizer by DERRTY " + APP_VERSION + "  //  BENCHMARKS";
+                        MenuBenchmarks();
+                        continue;
+                    }
+
+                    bool inMainMenu = true;
+                    while (inMainMenu)
+                    {
+                        DrawMainMenu();
+                        UiCore.WritePrompt("Выберите пункт [0-10]");
+                        string rawChoice = Console.ReadLine();
+                        if (rawChoice == null) return;
+                        string choice = rawChoice.Trim();
+
+                        switch (choice)
+                        {
+                            case "1":  MenuOptimizationModes(); break;
+                            case "2":  MenuDisksAndSmart(); break;
+                            case "3":  MenuSystemInfo(); break;
+                            case "4":  MenuDismSfc(); break;
+                            case "5":  MenuTempCleaner(); break;
+                            case "6":  MenuNetworkCheck(); break;
+                            case "7":  MenuStartupAndProcesses(); break;
+                            case "8":  MenuMsiMode(); break;
+                            case "9":  MenuPowerAndTimer(); break;
+                            case "10": MenuBackupAndRollback(); break;
+                            case "0":  inMainMenu = false; break;
+                            default:
+                                UiCore.WriteLine("  Неверный пункт. Введи число от 0 до 10.", UiCore.SEM_ERR, false);
+                                Thread.Sleep(750);
+                                break;
+                        }
                     }
                 }
+            }
+            finally
+            {
+                UiCore.ShutdownConsole();
             }
         }
 
@@ -421,12 +1415,21 @@ namespace DerrtyOptimizer
         {
             try
             {
-                int targetW = Math.Min(86, Console.LargestWindowWidth);
-                int targetH = Math.Min(38, Console.LargestWindowHeight);
+                int targetW = Math.Min(94, Console.LargestWindowWidth);
+                int targetH = Math.Min(34, Console.LargestWindowHeight);
+                if (targetW < 40 || targetH < 15) return;
+
+                // BufferHeight не сжимаем (минимум 300), чтобы длинные подэкраны и логи не обрезались
+                int targetBufH = Math.Max(Console.BufferHeight, Math.Max(targetH, 300));
+
+                // При расширении сначала увеличиваем буфер, затем окно
                 if (Console.BufferWidth < targetW) Console.BufferWidth = targetW;
-                if (Console.BufferHeight < targetH) Console.BufferHeight = targetH;
-                if (Console.WindowWidth < targetW) Console.WindowWidth = targetW;
-                if (Console.WindowHeight < targetH) Console.WindowHeight = targetH;
+                if (Console.BufferHeight < targetBufH) Console.BufferHeight = targetBufH;
+
+                Console.SetWindowSize(targetW, targetH);
+
+                // Приравниваем ширину буфера к ширине окна (убираем горизонтальный скролл), сохраняя BufferHeight >= 300
+                if (Console.BufferWidth != targetW) Console.BufferWidth = targetW;
             }
             catch { }
         }
@@ -517,7 +1520,7 @@ namespace DerrtyOptimizer
             if (cpu.Length > 0) parts.Add(cpu);
             if (ram.Length > 0) parts.Add(ram);
             if (win.Length > 0) parts.Add(win);
-            QuickHwLine = string.Join("  •  ", parts.ToArray());
+            QuickHwLine = string.Join("  \u2022  ", parts.ToArray());
         }
 
         // ==================== СТАРТОВЫЙ ЭКРАН ====================
@@ -537,63 +1540,57 @@ namespace DerrtyOptimizer
         {
             bool detectedLaptop = DetectedLaptop;
             ForceDesktopOverride = false;
-            Console.Title = "Optimizer by DERRTY " + VERSION;
+            Accent = UiCore.ThemeStartHub.FallbackAccent;
+            UiCore.SetTheme(UiCore.ThemeStartHub);
+            Console.Title = "Optimizer by DERRTY " + APP_VERSION;
 
             while (true)
             {
-                Console.Clear();
-                Console.WriteLine();
+                UiTheme theme = UiCore.ThemeStartHub;
+                StringBuilder sb = new StringBuilder(6144);
+                // 27 строк рамки + 1 строка нижней тени + 1 пустая + 1 промпт = 30 строк
+                UiCore.BeginFrame(sb, 27, true);
 
-                ConsoleColor frameColor = ConsoleColor.Cyan;
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                UiCore.AppendLogoBlock(sb, theme, QuickHwLine);
 
-                WriteBoxTop(frameColor);
-                WriteBoxEmpty(frameColor);
-                DrawLogoInsideBox(frameColor, ConsoleColor.Green, ConsoleColor.DarkGreen, ConsoleColor.DarkCyan);
-                WriteBoxCenter("by DERRTY   •   " + VERSION, frameColor, ConsoleColor.DarkGray);
-                WriteBoxSep(frameColor);
-                WriteBoxEmpty(frameColor);
+                string leftTitle = "  " + UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБЕРИТЕ РЕЖИМ РАБОТЫ" + UiCore.Normal();
+                string detectText = detectedLaptop
+                    ? "Обнаружено: Ноутбук (рекомендуем 2)"
+                    : "Обнаружено: ПК (рекомендуем 1)";
+                string rightDetect = UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + detectText + "  ";
+                int gapLen = UiCore.PANEL_INNER - UiCore.VisibleLength(leftTitle) - UiCore.VisibleLength(rightDetect);
+                if (gapLen < 1) gapLen = 1;
+                UiCore.AppendPanelRow(sb, theme, leftTitle + new string(' ', gapLen) + rightDetect);
+                UiCore.AppendPanelEmpty(sb, theme);
 
-                string detectBadge = detectedLaptop ? "[ Обнаружено: Ноутбук — рекомендуем нажать 2 ]" : "[ Обнаружено: ПК — рекомендуем нажать 1 ]";
-                WriteBoxCenter("ВЫБЕРИТЕ РЕЖИМ РАБОТЫ", frameColor, ConsoleColor.White);
-                WriteBoxCenter(detectBadge, frameColor, ConsoleColor.DarkGray);
-                WriteBoxEmpty(frameColor);
+                UiCore.AppendHalfCardPair(
+                    sb, theme,
+                    "1", "DESKTOP", !detectedLaptop ? "РЕКОМ." : "", !detectedLaptop,
+                    "Настольный ПК \u2022 Максимум FPS",
+                    "Питание AC, Game Mode, Твики",
+                    "2", "LAPTOP", detectedLaptop ? "РЕКОМ." : "", detectedLaptop,
+                    "Ноутбук \u2022 Защита S0ix и АКБ",
+                    "Turbo Boost, холодный режим");
 
-                DrawTwoCardsRow(frameColor,
-                    "┌────────────────────────────┐ ", ConsoleColor.Magenta,
-                    "┌────────────────────────────┐ ", ConsoleColor.Yellow);
+                UiCore.AppendPanelEmpty(sb, theme);
 
-                DrawTwoCardsContent(frameColor,
-                    "│", ConsoleColor.Magenta, PadCenter(" ", 28), ConsoleColor.White, "│", "░",
-                    "│", ConsoleColor.Yellow,  PadCenter(" ", 28), ConsoleColor.White, "│", "░");
+                UiCore.AppendWideCardTop(sb, theme, "3", "BENCHMARK HUB");
+                UiCore.AppendWideCardRow(sb, theme, "");
+                UiCore.AppendWideCardRow(sb, theme,
+                    "  " + UiCore.Fg(UiCore.TEXT_PRIMARY) + "Тесты железа и сети: Интернет, CPU, ОЗУ, SSD и живые датчики GPU");
+                UiCore.AppendWideCardRow(sb, theme,
+                    "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Замеры до/после оптимизации \u2022 Телеметрия и стабильность системы");
+                UiCore.AppendWideCardRow(sb, theme, "");
+                UiCore.AppendWideCardBottom(sb, theme);
 
-                DrawTwoCardsContent(frameColor,
-                    "│", ConsoleColor.Magenta, PadCenter("[1]  DESKTOP  //  ПК", 28), ConsoleColor.White, "│", "░",
-                    "│", ConsoleColor.Yellow,  PadCenter("[2]  LAPTOP // НОУТБУК", 28), ConsoleColor.White, "│", "░");
+                UiCore.AppendPanelEmpty(sb, theme);
 
-                DrawTwoCardsContent(frameColor,
-                    "│", ConsoleColor.Magenta, PadCenter(" ", 28), ConsoleColor.White, "│", "░",
-                    "│", ConsoleColor.Yellow,  PadCenter(" ", 28), ConsoleColor.White, "│", "░");
+                string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
+                UiCore.AppendHudBottom(sb, theme, "0", "Выход", s0Tag);
 
-                DrawTwoCardsBottom(frameColor,
-                    "└────────────────────────────┘", ConsoleColor.Magenta,
-                    "└────────────────────────────┘", ConsoleColor.Yellow);
-
-                DrawTwoCardsShadow(frameColor);
-                WriteBoxEmpty(frameColor);
-
-                DrawWideCardTop(frameColor, ConsoleColor.Green);
-                DrawWideCardMid(frameColor, ConsoleColor.Green, "[3]  BENCHMARK  //  ТЕСТЫ ИНТЕРНЕТА, CPU, ОЗУ, SSD И GPU", ConsoleColor.White);
-                DrawWideCardBot(frameColor, ConsoleColor.Green);
-                DrawWideCardShadow(frameColor);
-
-                WriteBoxEmpty(frameColor);
-                WriteBoxSep(frameColor);
-                WriteBoxCenter("[0]  Выход из программы", frameColor, ConsoleColor.DarkGray);
-                WriteBoxBottom(frameColor);
-
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.Write("\n  Выберите режим > ");
-                Console.ResetColor();
+                UiCore.FlushFrame(sb);
+                UiCore.WritePrompt("Выберите режим [0-3]");
 
                 string rawInput = Console.ReadLine();
                 if (rawInput == null) return 0;
@@ -603,11 +1600,10 @@ namespace DerrtyOptimizer
                 {
                     if (detectedLaptop)
                     {
-                        Console.ForegroundColor = ConsoleColor.Yellow;
-                        Console.WriteLine("\n  [!] Система определена как НОУТБУК.");
-                        Console.WriteLine("      Режим DESKTOP снимает защиту сна USB, PCIe ASPM и Fast Startup.");
-                        Console.ResetColor();
-                        Console.Write("  Всё равно открыть режим DESKTOP? [Y/N]: ");
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  [!] Система определена как НОУТБУК.", UiCore.SEM_WARN, true);
+                        UiCore.WriteLine("      Режим DESKTOP снимает защиту сна USB, PCIe ASPM и Fast Startup.", UiCore.SEM_WARN, false);
+                        UiCore.WriteInlinePrompt("Всё равно открыть режим DESKTOP? [Y/N]: ");
                         if (!IsYesInput(Console.ReadLine()))
                         {
                             continue;
@@ -619,19 +1615,18 @@ namespace DerrtyOptimizer
                         ForceDesktopOverride = false;
                     }
                     IsLaptop = false;
-                    Accent = ConsoleColor.Magenta;
-                    SubAccent = ConsoleColor.DarkMagenta;
-                    Console.Title = "Optimizer by DERRTY " + VERSION + "  //  DESKTOP";
+                    Accent = UiCore.ThemeDesktop.FallbackAccent;
+                    UiCore.SetTheme(UiCore.ThemeDesktop);
+                    Console.Title = "Optimizer by DERRTY " + APP_VERSION + "  //  DESKTOP";
                     return 1;
                 }
                 if (input == "2")
                 {
                     if (!detectedLaptop)
                     {
-                        Console.ForegroundColor = ConsoleColor.Yellow;
-                        Console.WriteLine("\n  [!] Система определена как настольный ПК.");
-                        Console.ResetColor();
-                        Console.Write("  Всё равно открыть режим LAPTOP? [Y/N]: ");
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  [!] Система определена как настольный ПК.", UiCore.SEM_WARN, true);
+                        UiCore.WriteInlinePrompt("Всё равно открыть режим LAPTOP? [Y/N]: ");
                         if (!IsYesInput(Console.ReadLine()))
                         {
                             continue;
@@ -639,9 +1634,9 @@ namespace DerrtyOptimizer
                     }
                     ForceDesktopOverride = false;
                     IsLaptop = true;
-                    Accent = ConsoleColor.Yellow;
-                    SubAccent = ConsoleColor.DarkYellow;
-                    Console.Title = "Optimizer by DERRTY " + VERSION + "  //  LAPTOP";
+                    Accent = UiCore.ThemeLaptop.FallbackAccent;
+                    UiCore.SetTheme(UiCore.ThemeLaptop);
+                    Console.Title = "Optimizer by DERRTY " + APP_VERSION + "  //  LAPTOP";
                     return 2;
                 }
                 if (input == "3")
@@ -653,9 +1648,7 @@ namespace DerrtyOptimizer
                     return 0;
                 }
 
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("  Введи 1, 2, 3 или 0.");
-                Console.ResetColor();
+                UiCore.WriteLine("  Введи 1, 2, 3 или 0.", UiCore.SEM_ERR, false);
                 Thread.Sleep(700);
             }
         }
@@ -665,34 +1658,33 @@ namespace DerrtyOptimizer
         {
             while (true)
             {
-                Console.Clear();
-                Console.WriteLine();
+                UiTheme theme = UiCore.ThemeBenchmark;
+                UiCore.SetTheme(theme);
+                Accent = theme.FallbackAccent;
 
-                WriteBoxTop(ConsoleColor.Green);
-                WriteBoxEmpty(ConsoleColor.Green);
-                DrawLogoInsideBox(ConsoleColor.Green, ConsoleColor.Green, ConsoleColor.DarkGreen, ConsoleColor.DarkCyan);
-                WriteBoxCenter("BENCHMARK HUB   •   ТЕСТЫ ЖЕЛЕЗА И ИНТЕРНЕТА", ConsoleColor.Green, ConsoleColor.White);
-                if (QuickHwLine.Length > 0)
-                {
-                    WriteBoxCenter(QuickHwLine, ConsoleColor.Green, ConsoleColor.DarkGray);
-                }
-                WriteBoxSep(ConsoleColor.Green);
-                WriteBoxEmpty(ConsoleColor.Green);
+                StringBuilder sb = new StringBuilder(5120);
+                // 21 строка рамки + 1 строка нижней тени + 1 пустая + 1 промпт = 24 строки
+                UiCore.BeginFrame(sb, 21, true);
 
-                WriteBenchRow("[1]", "Скорость интернета",    "Загрузка (Мбит/с) + пинг и джиттер");
-                WriteBenchRow("[2]", "Процессор (CPU)",       "Тест 1 ядра и всех потоков + масштаб");
-                WriteBenchRow("[3]", "Оперативная память",    "Чтение / Запись / Копия + задержка");
-                WriteBenchRow("[4]", "Диск / SSD",            "Скорость записи и чтения (256 МБ)");
-                WriteBenchRow("[5]", "Видеокарта (GPU)",      "Живой монитор датчиков и частот");
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                UiCore.AppendLogoBlock(sb, theme, QuickHwLine);
 
-                WriteBoxEmpty(ConsoleColor.Green);
-                WriteBoxSep(ConsoleColor.Green);
-                WriteBoxCenter("[0]  Назад к стартовому экрану", ConsoleColor.Green, ConsoleColor.DarkGray);
-                WriteBoxBottom(ConsoleColor.Green);
+                UiCore.AppendWideCardTop(sb, theme, "", "ТЕСТЫ ПРОИЗВОДИТЕЛЬНОСТИ И ДАТЧИКИ");
+                UiCore.AppendWideCardRow(sb, theme, "");
+                AppendBenchRow(sb, theme, "[1] ", "Скорость интернета",       "Загрузка (Мбит/с) + пинг и джиттер");
+                AppendBenchRow(sb, theme, "[2] ", "Процессор (CPU)",          "1 ядро + все потоки, масштаб");
+                AppendBenchRow(sb, theme, "[3] ", "Оперативная память (RAM)", "Чтение / Запись / Копия + задержка");
+                AppendBenchRow(sb, theme, "[4] ", "Диск / SSD",               "Скорость записи и чтения (256 МБ)");
+                AppendBenchRow(sb, theme, "[5] ", "Видеокарта (GPU)",         "Живой монитор датчиков и частот");
+                UiCore.AppendWideCardRow(sb, theme, "");
+                UiCore.AppendWideCardBottom(sb, theme);
 
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.Write("\n  Выберите тест > ");
-                Console.ResetColor();
+                UiCore.AppendPanelEmpty(sb, theme);
+                UiCore.AppendHudBottom(sb, theme, "0", "Назад к стартовому экрану", "5 ТЕСТОВ");
+
+                UiCore.FlushFrame(sb);
+                UiCore.WritePrompt("Выберите тест [0-5]");
+
                 string rawCh = Console.ReadLine();
                 if (rawCh == null) return;
                 string ch = rawCh.Trim();
@@ -706,44 +1698,34 @@ namespace DerrtyOptimizer
                     case "5": BenchGpuMonitor(); break;
                     case "0": return;
                     default:
-                        Console.ForegroundColor = ConsoleColor.Red;
-                        Console.WriteLine("  Введи число от 0 до 5.");
-                        Console.ResetColor();
+                        UiCore.WriteLine("  Введи число от 0 до 5.", UiCore.SEM_ERR, false);
                         Thread.Sleep(700);
                         break;
                 }
             }
         }
 
-        static void WriteBenchRow(string key, string title, string desc)
+        static void AppendBenchRow(StringBuilder sb, UiTheme theme, string key, string title, string desc)
         {
-            Console.Write("  ");
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.Write("║   ");
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.Write(PadFixed(key, 4));
-            Console.ForegroundColor = ConsoleColor.White;
-            Console.Write(" " + PadFixed(title, 22));
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.Write("—  " + PadFixed(desc, BOX_INNER - 33));
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.Write("║");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.ResetColor();
+            string line =
+                "  " +
+                UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(key, 4) + UiCore.Normal() +
+                " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(title, 27) +
+                "  " + UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.CH_DASH + "  " +
+                UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(desc, 36);
+            UiCore.AppendWideCardRow(sb, theme, line);
         }
 
         // --- БЕНЧМАРК 1: СКОРОСТЬ ИНТЕРНЕТА ---
         static void BenchInternet()
         {
-            Console.Clear();
-            PrintHeader("ТЕСТ СКОРОСТИ ИНТЕРНЕТА (DOWNLOAD + ПИНГ)");
+            UiCore.BeginScreen("ТЕСТ СКОРОСТИ ИНТЕРНЕТА (DOWNLOAD + ПИНГ)");
 
             BenchCancelled = false;
             BenchRunning = true;
             try
             {
-                Console.WriteLine("  Этап 1/2: Проверка пинга и стабильности (1.1.1.1)...");
+                UiCore.WriteLine("  Этап 1/2: Проверка пинга и стабильности (1.1.1.1)...", UiCore.TEXT_PRIMARY, false);
                 List<long> pings = new List<long>();
                 int lost = 0;
                 using (Ping pinger = new Ping())
@@ -763,9 +1745,8 @@ namespace DerrtyOptimizer
 
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
 
@@ -781,18 +1762,16 @@ namespace DerrtyOptimizer
                         pSum += pings[i];
                     }
                     pAvg = (double)pSum / pings.Count;
-                    Console.ForegroundColor = ConsoleColor.Green;
-                    Console.WriteLine(string.Format("  Пинг:  Avg = {0:F1} мс  |  Min = {1} мс  |  Разброс = {2} мс  |  Потерь = {3}/6\n", pAvg, pMin, pMax - pMin, lost));
-                    Console.ResetColor();
+                    UiCore.WriteLine(string.Format("  Пинг:  Avg = {0:F1} мс  |  Min = {1} мс  |  Разброс = {2} мс  |  Потерь = {3}/6", pAvg, pMin, pMax - pMin, lost), UiCore.SEM_OK, false);
+                    UiCore.WriteEmptyLine();
                 }
                 else
                 {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("  Пинг:  Нет ответа от 1.1.1.1\n");
-                    Console.ResetColor();
+                    UiCore.WriteLine("  Пинг:  Нет ответа от 1.1.1.1", UiCore.SEM_ERR, false);
+                    UiCore.WriteEmptyLine();
                 }
 
-                Console.WriteLine("  Этап 2/2: Замер скорости загрузки (4 потока, 8 сек, 1-я сек разгона не учитывается)...");
+                UiCore.WriteLine("  Этап 2/2: Замер скорости загрузки (4 потока, 8 сек, 1-я сек разгона не учитывается)...", UiCore.TEXT_PRIMARY, false);
 
                 if (ServicePointManager.DefaultConnectionLimit < 8)
                 {
@@ -819,7 +1798,7 @@ namespace DerrtyOptimizer
 
                 for (int u = 0; u < urls.Length && !ok && !BenchCancelled; u++)
                 {
-                    Console.WriteLine("  Подключение к " + names[u] + "...");
+                    UiCore.WriteLine("  Подключение к " + names[u] + "...", UiCore.TEXT_PRIMARY, false);
                     bool drewBar = false;
                     object reqLock = new object();
                     HttpWebRequest[] activeReqs = new HttpWebRequest[streamCount];
@@ -857,9 +1836,7 @@ namespace DerrtyOptimizer
                     if (resp0 == null || resolvedUri == null)
                     {
                         if (resp0 != null) { try { resp0.Close(); } catch { } }
-                        Console.ForegroundColor = ConsoleColor.DarkGray;
-                        Console.WriteLine("    Сервер недоступен, пробую следующий...");
-                        Console.ResetColor();
+                        UiCore.WriteLine("    Сервер недоступен, пробую следующий...", UiCore.TEXT_SECONDARY, false);
                         continue;
                     }
 
@@ -1074,34 +2051,31 @@ namespace DerrtyOptimizer
                     if (ok)
                     {
                         DrawProgressBar(100, 100, "Замер завершён");
-                        Console.WriteLine();
+                        UiCore.WriteEmptyLine();
                         break;
                     }
                     else if (!BenchCancelled)
                     {
-                        if (drewBar) Console.WriteLine();
-                        Console.ForegroundColor = ConsoleColor.DarkGray;
-                        Console.WriteLine("    Сервер недоступен или прерван, пробую следующий...");
-                        Console.ResetColor();
+                        if (drewBar) UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("    Сервер недоступен или прерван, пробую следующий...", UiCore.TEXT_SECONDARY, false);
                     }
                 }
 
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n\n  Тест скорости интернета прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест скорости интернета прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
 
-                Console.WriteLine();
                 List<AdviceItem> tips = new List<AdviceItem>();
                 if (ok)
                 {
-                    WriteBoxTop(ConsoleColor.Green);
-                    WriteBoxCenter(string.Format("СКОРОСТЬ ЗАГРУЗКИ:  {0:F1} Мбит/с  ({1:F1} МБ/с)", mbps, mbs), ConsoleColor.Green, ConsoleColor.White);
-                    WriteBoxCenter("Сервер: " + usedServer, ConsoleColor.Green, ConsoleColor.DarkGray);
-                    WriteBoxBottom(ConsoleColor.Green);
+                    UiCore.DrawResultBox("ИТОГ ТЕСТА СЕТИ", new string[]
+                    {
+                        UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("СКОРОСТЬ ЗАГРУЗКИ:  {0:F1} Мбит/с  ({1:F1} МБ/с)", mbps, mbs) + UiCore.Normal(),
+                        UiCore.Fg(UiCore.TEXT_SECONDARY) + "Сервер: " + usedServer
+                    }, UiCore.SEM_OK);
 
                     if (mbps >= 90)
                         tips.Add(MakeTip("СКОРОСТЬ", ConsoleColor.Green, "Отличный канал — 100+ Мбит/с с запасом хватает для игр, стримов и быстрых скачиваний."));
@@ -1112,9 +2086,8 @@ namespace DerrtyOptimizer
                 }
                 else
                 {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("  Не удалось подключиться ни к одному тестовому серверу.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Не удалось подключиться ни к одному тестовому серверу.", UiCore.SEM_ERR, true);
                     tips.Add(MakeTip("СЕТЬ", ConsoleColor.Red, "Проверь интернет-соединение, VPN или настройки брандмауэра."));
                 }
 
@@ -1175,61 +2148,53 @@ namespace DerrtyOptimizer
         // --- БЕНЧМАРК 2: ПРОЦЕССОР (SINGLE-CORE & MULTI-CORE) ---
         static void BenchCpu()
         {
-            Console.Clear();
-            PrintHeader("ТЕСТ ПРОЦЕССОРА (SINGLE-CORE И MULTI-CORE)");
+            UiCore.BeginScreen("ТЕСТ ПРОЦЕССОРА (SINGLE-CORE И MULTI-CORE)");
 
             int threads = Environment.ProcessorCount;
-            Console.WriteLine(string.Format("  Обнаружено логических потоков: {0}\n", threads));
+            UiCore.WriteLine(string.Format("  Обнаружено логических потоков: {0}", threads), UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteEmptyLine();
 
             BenchCancelled = false;
             BenchRunning = true;
             try
             {
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("  Прогрев JIT и частот процессора (400 мс)...");
-                Console.ResetColor();
+                UiCore.WriteLine("  Прогрев JIT и частот процессора (400 мс)...", UiCore.TEXT_SECONDARY, false);
                 RunCpuLoad(1, 400);
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест процессора прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест процессора прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
 
-                Console.WriteLine("  [1/2] Тест одного ядра (Single-Core, 2 сек)...");
+                UiCore.WriteLine("  [1/2] Тест одного ядра (Single-Core, 2 сек)...", UiCore.TEXT_PRIMARY, false);
                 long singleOps = RunCpuLoad(1, 2000);
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест процессора прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест процессора прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
                 int singleScore = (int)(singleOps / 10);
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.WriteLine(string.Format("        Single-Core:  {0} баллов", singleScore));
-                Console.ResetColor();
+                UiCore.WriteLine(string.Format("        Single-Core:  {0} баллов", singleScore), UiCore.SEM_OK, true);
 
-                Console.WriteLine(string.Format("\n  [2/2] Тест всех потоков (Multi-Core, {0} потоков, 2 сек)...", threads));
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine(string.Format("  [2/2] Тест всех потоков (Multi-Core, {0} потоков, 2 сек)...", threads), UiCore.TEXT_PRIMARY, false);
                 long multiOps = RunCpuLoad(threads, 2000);
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест процессора прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест процессора прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
                 int multiScore = (int)(multiOps / 10);
                 double ratio = singleScore > 0 ? ((double)multiScore / singleScore) : 0;
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.WriteLine(string.Format("        Multi-Core:   {0} баллов  (масштабирование x{1:F2})", multiScore, ratio));
-                Console.ResetColor();
+                UiCore.WriteLine(string.Format("        Multi-Core:   {0} баллов  (масштабирование x{1:F2})", multiScore, ratio), UiCore.SEM_OK, true);
 
-                Console.WriteLine();
-                WriteBoxTop(ConsoleColor.Green);
-                WriteBoxCenter(string.Format("SINGLE-CORE: {0}   |   MULTI-CORE: {1}   |   x{2:F2}", singleScore, multiScore, ratio), ConsoleColor.Green, ConsoleColor.White);
-                WriteBoxBottom(ConsoleColor.Green);
+                UiCore.DrawResultBox("ИТОГ ТЕСТА CPU", new string[]
+                {
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("SINGLE-CORE: {0}   |   MULTI-CORE: {1}   |   x{2:F2}", singleScore, multiScore, ratio) + UiCore.Normal()
+                }, UiCore.SEM_OK);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
                 tips.Add(MakeTip("ОРИЕНТИР", Accent, "Single-Core отвечает за отзывчивость Windows и FPS в играх (CS2, Dota 2, Valorant); Multi-Core — за рендер, архивы и тяжёлые сцены."));
@@ -1322,20 +2287,18 @@ namespace DerrtyOptimizer
         // --- БЕНЧМАРК 3: ОПЕРАТИВНАЯ ПАМЯТЬ (ОЗУ) ---
         static void BenchRam()
         {
-            Console.Clear();
-            PrintHeader("ТЕСТ ОПЕРАТИВНОЙ ПАМЯТИ (СКОРОСТЬ И ЗАДЕРЖКА)");
+            UiCore.BeginScreen("ТЕСТ ОПЕРАТИВНОЙ ПАМЯТИ (СКОРОСТЬ И ЗАДЕРЖКА)");
 
             double freeRamMb = GetFreeRamMb();
             if (freeRamMb > 0 && freeRamMb < 768.0)
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine(string.Format("  Недостаточно свободной ОЗУ ({0:F0} МБ, нужно минимум 768 МБ).", freeRamMb));
-                Console.ResetColor();
+                UiCore.WriteLine(string.Format("  Недостаточно свободной ОЗУ ({0:F0} МБ, нужно минимум 768 МБ).", freeRamMb), UiCore.SEM_ERR, true);
                 Pause();
                 return;
             }
 
-            Console.WriteLine("  Выделяю буфер 128 МБ (больше кэша L3) для замера реальной скорости ОЗУ...\n");
+            UiCore.WriteLine("  Выделяю буфер 128 МБ (больше кэша L3) для замера реальной скорости ОЗУ...", UiCore.TEXT_SECONDARY, false);
+            UiCore.WriteEmptyLine();
 
             int elemCount = 16777216;
             int threads = Math.Min(Environment.ProcessorCount, 8);
@@ -1371,13 +2334,12 @@ namespace DerrtyOptimizer
                 if (err != null) throw err;
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест ОЗУ прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
                 double writeGbs = ((double)elemCount * 8.0 * passes) / (1073741824.0 * secWrite);
-                Console.WriteLine(string.Format("  [1/4] Запись (Write):        {0,6:F2} ГБ/с", writeGbs));
+                UiCore.WriteLine(string.Format("  [1/4] Запись (Write):        {0,6:F2} ГБ/с", writeGbs), UiCore.TEXT_PRIMARY, false);
 
                 long[] sums = new long[threads * 8];
                 double secRead;
@@ -1388,14 +2350,13 @@ namespace DerrtyOptimizer
                 if (err != null) throw err;
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест ОЗУ прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
                 if (sums[0] == long.MinValue) Console.Write("");
                 double readGbs = ((double)elemCount * 8.0 * passes) / (1073741824.0 * secRead);
-                Console.WriteLine(string.Format("  [2/4] Чтение (Read):         {0,6:F2} ГБ/с", readGbs));
+                UiCore.WriteLine(string.Format("  [2/4] Чтение (Read):         {0,6:F2} ГБ/с", readGbs), UiCore.TEXT_PRIMARY, false);
 
                 int totalBytes = elemCount * 8;
                 double secCopy;
@@ -1406,14 +2367,13 @@ namespace DerrtyOptimizer
                 if (err != null) throw err;
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест ОЗУ прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
                 // Методика STREAM: Copy = чтение из src + запись в dst (2x трафика шины)
                 double copyGbs = (2.0 * totalBytes * passes) / (1073741824.0 * secCopy);
-                Console.WriteLine(string.Format("  [3/4] Копирование (STREAM):  {0,6:F2} ГБ/с", copyGbs));
+                UiCore.WriteLine(string.Format("  [3/4] Копирование (STREAM):  {0,6:F2} ГБ/с", copyGbs), UiCore.TEXT_PRIMARY, false);
 
                 localSrc = null;
                 localDst = null;
@@ -1421,7 +2381,7 @@ namespace DerrtyOptimizer
                 dst = null;
                 CompactLoh();
 
-                Console.Write("  [4/4] Задержка (Latency):    измеряю...");
+                UiCore.Write("  [4/4] Задержка (Latency):    измеряю...", UiCore.TEXT_SECONDARY, false);
                 int cacheLines = 1048576;
                 chain = new int[cacheLines * 16];
                 order = new int[cacheLines];
@@ -1443,9 +2403,8 @@ namespace DerrtyOptimizer
 
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест ОЗУ прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
 
@@ -1467,20 +2426,19 @@ namespace DerrtyOptimizer
                 sw.Stop();
                 if (BenchCancelled)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Тест ОЗУ прерван пользователем.");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Тест ОЗУ прерван пользователем.", UiCore.SEM_WARN, false);
                     return;
                 }
                 if (idx == -1) Console.Write("");
                 double latencyNs = (Math.Max(0.001, sw.Elapsed.TotalMilliseconds) * 1000000.0) / totalHops;
-                Console.WriteLine(string.Format("\r  [4/4] Задержка (Latency):    {0,6:F1} нс          ", latencyNs));
+                UiCore.WriteLine(string.Format("\r  [4/4] Задержка (Latency):    {0,6:F1} нс          ", latencyNs), UiCore.TEXT_PRIMARY, false);
 
-                Console.WriteLine();
-                WriteBoxTop(ConsoleColor.Green);
-                WriteBoxCenter(string.Format("READ: {0:F1} ГБ/с  |  WRITE: {1:F1} ГБ/с  |  COPY: {2:F1} ГБ/с", readGbs, writeGbs, copyGbs), ConsoleColor.Green, ConsoleColor.White);
-                WriteBoxCenter(string.Format("Оценка задержки доступа (.NET):  ~{0:F1} нс", latencyNs), ConsoleColor.Green, ConsoleColor.Cyan);
-                WriteBoxBottom(ConsoleColor.Green);
+                UiCore.DrawResultBox("ИТОГ ТЕСТА ОЗУ", new string[]
+                {
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("READ: {0:F1} ГБ/с  |  WRITE: {1:F1} ГБ/с  |  COPY: {2:F1} ГБ/с", readGbs, writeGbs, copyGbs) + UiCore.Normal(),
+                    UiCore.Fg(UiCore.SEM_INFO) + string.Format("Оценка задержки доступа (.NET):  ~{0:F1} нс", latencyNs)
+                }, UiCore.SEM_OK);
 
                 int dimmCount, dimmMhz;
                 bool allEqualSize;
@@ -1516,15 +2474,13 @@ namespace DerrtyOptimizer
             }
             catch (OutOfMemoryException)
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("\n  Недостаточно свободной ОЗУ для выделения буфера. Закрой браузер и повтори.");
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Недостаточно свободной ОЗУ для выделения буфера. Закрой браузер и повтори.", UiCore.SEM_ERR, true);
             }
             catch (Exception ex)
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("\n  Ошибка теста ОЗУ: " + ex.Message);
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Ошибка теста ОЗУ: " + ex.Message, UiCore.SEM_ERR, true);
             }
             finally
             {
@@ -1699,15 +2655,12 @@ namespace DerrtyOptimizer
         // --- БЕНЧМАРК 4: ДИСК / SSD ---
         static void BenchDisk()
         {
-            Console.Clear();
-            PrintHeader("ТЕСТ СКОРОСТИ СИСТЕМНОГО ДИСКА (256 МБ)");
+            UiCore.BeginScreen("ТЕСТ СКОРОСТИ СИСТЕМНОГО ДИСКА (256 МБ)");
 
             string tempDir = GetSafeUserTempDir();
             if (string.IsNullOrEmpty(tempDir))
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("  Не удалось безопасно определить пользовательскую папку Temp.");
-                Console.ResetColor();
+                UiCore.WriteLine("  Не удалось безопасно определить пользовательскую папку Temp.", UiCore.SEM_ERR, true);
                 Pause();
                 return;
             }
@@ -1720,9 +2673,7 @@ namespace DerrtyOptimizer
                     DriveInfo di = new DriveInfo(driveRoot);
                     if (di.IsReady && di.AvailableFreeSpace < 1024L * 1024L * 1024L)
                     {
-                        Console.ForegroundColor = ConsoleColor.Red;
-                        Console.WriteLine("  На диске меньше 1 ГБ свободного места — тест отменён для безопасности системы.");
-                        Console.ResetColor();
+                        UiCore.WriteLine("  На диске меньше 1 ГБ свободного места — тест отменён для безопасности системы.", UiCore.SEM_ERR, true);
                         Pause();
                         return;
                     }
@@ -1736,8 +2687,9 @@ namespace DerrtyOptimizer
             byte[] block = new byte[blockSize];
             new Random(42).NextBytes(block);
 
-            Console.WriteLine("  Временный файл: " + Path.GetFileName(tempFile));
-            Console.WriteLine("  Запись: WriteThrough | Чтение: прямой обход кэша ОС (NoBuffering).\n");
+            UiCore.WriteLine("  Временный файл: " + Path.GetFileName(tempFile), UiCore.TEXT_SECONDARY, false);
+            UiCore.WriteLine("  Запись: WriteThrough | Чтение: прямой обход кэша ОС (NoBuffering).", UiCore.TEXT_SECONDARY, false);
+            UiCore.WriteEmptyLine();
 
             BenchCancelled = false;
             BenchRunning = true;
@@ -1770,9 +2722,8 @@ namespace DerrtyOptimizer
 
                     if (BenchCancelled)
                     {
-                        Console.ForegroundColor = ConsoleColor.Yellow;
-                        Console.WriteLine("\n\n  Тест прерван пользователем, временный файл удалён.");
-                        Console.ResetColor();
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  Тест прерван пользователем, временный файл удалён.", UiCore.SEM_WARN, false);
                         return;
                     }
 
@@ -1780,7 +2731,7 @@ namespace DerrtyOptimizer
                     fs.Flush(true);
                     sw.Stop();
                     double writeMbs = (writtenBytes / 1048576.0) / Math.Max(0.01, sw.Elapsed.TotalSeconds);
-                    Console.WriteLine();
+                    UiCore.WriteEmptyLine();
 
                     sw.Reset();
                     long totalReadBytes = 0;
@@ -1864,21 +2815,21 @@ namespace DerrtyOptimizer
 
                     if (BenchCancelled)
                     {
-                        Console.ForegroundColor = ConsoleColor.Yellow;
-                        Console.WriteLine("\n\n  Тест прерван пользователем, временный файл удалён.");
-                        Console.ResetColor();
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  Тест прерван пользователем, временный файл удалён.", UiCore.SEM_WARN, false);
                         return;
                     }
 
                     double readMbs = (totalReadBytes / 1048576.0) / Math.Max(0.01, sw.Elapsed.TotalSeconds);
-                    Console.WriteLine("\n");
+                    UiCore.WriteEmptyLine();
 
-                    WriteBoxTop(ConsoleColor.Green);
-                    if (usedNoBuffering)
-                        WriteBoxCenter(string.Format("ЗАПИСЬ (WriteThrough): {0:F0} МБ/с  |  ЧТЕНИЕ (NoBuffering): {1:F0} МБ/с", writeMbs, readMbs), ConsoleColor.Green, ConsoleColor.White);
-                    else
-                        WriteBoxCenter(string.Format("ЗАПИСЬ (WriteThrough): {0:F0} МБ/с  |  ЧТЕНИЕ (с кэшем ОС): {1:F0} МБ/с", writeMbs, readMbs), ConsoleColor.Green, ConsoleColor.White);
-                    WriteBoxBottom(ConsoleColor.Green);
+                    string diskSummary = usedNoBuffering
+                        ? string.Format("ЗАПИСЬ (WriteThrough): {0:F0} МБ/с  |  ЧТЕНИЕ (NoBuffering): {1:F0} МБ/с", writeMbs, readMbs)
+                        : string.Format("ЗАПИСЬ (WriteThrough): {0:F0} МБ/с  |  ЧТЕНИЕ (с кэшем ОС): {1:F0} МБ/с", writeMbs, readMbs);
+                    UiCore.DrawResultBox("ИТОГ ТЕСТА ДИСКА", new string[]
+                    {
+                        UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + diskSummary + UiCore.Normal()
+                    }, UiCore.SEM_OK);
 
                     List<AdviceItem> tips = new List<AdviceItem>();
                     if (writeMbs >= 1000)
@@ -1899,9 +2850,8 @@ namespace DerrtyOptimizer
             }
             catch (Exception ex)
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("\n  Ошибка теста диска: " + ex.Message);
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Ошибка теста диска: " + ex.Message, UiCore.SEM_ERR, true);
             }
             finally
             {
@@ -1924,8 +2874,7 @@ namespace DerrtyOptimizer
 
         static void BenchGpuMonitor()
         {
-            Console.Clear();
-            PrintHeader("ВИДЕОКАРТА: ХАРАКТЕРИСТИКИ И ЖИВЫЕ ДАТЧИКИ GPU");
+            UiCore.BeginScreen("ВИДЕОКАРТА: ХАРАКТЕРИСТИКИ И ЖИВЫЕ ДАТЧИКИ GPU");
 
             List<GpuAdapterInfo> adapters = new List<GpuAdapterInfo>();
             bool hasPciAdapter = false;
@@ -1963,8 +2912,8 @@ namespace DerrtyOptimizer
                 string screenTxt = (g.Width > 0 && g.Height > 0 && g.RefreshRate > 0)
                     ? string.Format("{0}x{1} @ {2} Гц", g.Width, g.Height, g.RefreshRate)
                     : "Экран не подключён";
-                Console.WriteLine("  Адаптер:      " + g.Name);
-                Console.WriteLine(string.Format("  Драйвер:      {0}  |  Экран: {1}", g.DriverVersion, screenTxt));
+                UiCore.WriteLine("  Адаптер:      " + g.Name, UiCore.TEXT_PRIMARY, true);
+                UiCore.WriteLine(string.Format("  Драйвер:      {0}  |  Экран: {1}", g.DriverVersion, screenTxt), UiCore.TEXT_SECONDARY, false);
             }
 
             string nvSmi = FindNvidiaSmi();
@@ -1976,13 +2925,10 @@ namespace DerrtyOptimizer
             {
                 if (nvSmi != null)
                 {
-                    Console.ForegroundColor = ConsoleColor.Green;
-                    Console.WriteLine("\n  Живые датчики NVIDIA (5 замеров с шагом 1 сек):");
-                    Console.ResetColor();
-                    Console.ForegroundColor = ConsoleColor.DarkGray;
-                    Console.WriteLine("  #   | Темп. | Нагр. |    VRAM (МБ)    | Ядро МГц | Память МГц | Ватт | Кулер");
-                    Console.WriteLine("  ----+-------+-------+-----------------+----------+------------+------+------");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Живые датчики NVIDIA (5 замеров с шагом 1 сек):", UiCore.SEM_OK, true);
+                    UiCore.WriteLine("  #   | Темп. | Нагр. |    VRAM (МБ)    | Ядро МГц | Память МГц | Ватт | Кулер", UiCore.TEXT_SECONDARY, false);
+                    UiCore.WriteLine("  ----+-------+-------+-----------------+----------+------------+------+------", UiCore.BORDER_MUTED, false);
 
                     int maxTemp = 0;
                     for (int i = 1; i <= 5 && !BenchCancelled; i++)
@@ -2021,10 +2967,9 @@ namespace DerrtyOptimizer
 
                             string fanStr = IsNvMissing(p[8]) ? " Н/Д" : string.Format("{0,3}%", p[8].Trim());
 
-                            Console.ForegroundColor = (hasTemp && tVal >= 80 ? ConsoleColor.Red : (hasTemp && tVal >= 65 ? ConsoleColor.Yellow : ConsoleColor.White));
-                            Console.WriteLine(string.Format("  {0,-3} | {1,5} | {2,5} | {3,6} / {4,-6} | {5,8} | {6,10} | {7,4} | {8,4}",
-                                idxLabel, tempStr, utilStr, vUsed, vTot, coreStr, memStr, pwrStr, fanStr));
-                            Console.ResetColor();
+                            Rgb rowCol = (hasTemp && tVal >= 80 ? UiCore.SEM_ERR : (hasTemp && tVal >= 65 ? UiCore.SEM_WARN : UiCore.TEXT_PRIMARY));
+                            UiCore.WriteLine(string.Format("  {0,-3} | {1,5} | {2,5} | {3,6} / {4,-6} | {5,8} | {6,10} | {7,4} | {8,4}",
+                                idxLabel, tempStr, utilStr, vUsed, vTot, coreStr, memStr, pwrStr, fanStr), rowCol, false);
                         }
 
                         if (i < 5)
@@ -2035,9 +2980,8 @@ namespace DerrtyOptimizer
 
                     if (BenchCancelled)
                     {
-                        Console.ForegroundColor = ConsoleColor.Yellow;
-                        Console.WriteLine("\n  Мониторинг GPU прерван пользователем.");
-                        Console.ResetColor();
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  Мониторинг GPU прерван пользователем.", UiCore.SEM_WARN, false);
                         return;
                     }
 
@@ -2050,9 +2994,8 @@ namespace DerrtyOptimizer
                 }
                 else
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Утилита nvidia-smi не найдена (карта AMD / Intel или драйвер без NVSMI).");
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Утилита nvidia-smi не найдена (карта AMD / Intel или драйвер без NVSMI).", UiCore.SEM_WARN, false);
                     tips.Add(MakeTip("ДАТЧИКИ", ConsoleColor.Yellow, "Для просмотра температур и частот AMD/Intel используй HWiNFO64 или MSI Afterburner."));
                 }
 
@@ -2083,100 +3026,84 @@ namespace DerrtyOptimizer
         // ==================== ГЛАВНОЕ МЕНЮ ====================
         static void DrawMainMenu()
         {
-            Console.Clear();
-            Console.WriteLine();
+            UiTheme theme = IsLaptop ? UiCore.ThemeLaptop : UiCore.ThemeDesktop;
+            UiCore.SetTheme(theme);
+            Accent = theme.FallbackAccent;
 
-            string modeLabel = IsLaptop ? "LAPTOP" : "DESKTOP";
+            StringBuilder sb = new StringBuilder(6144);
+            // 27 строк рамки + 1 строка нижней тени + 1 пустая + 1 промпт = 30 строк
+            UiCore.BeginFrame(sb, 27, true);
 
-            WriteBoxTop(Accent);
-            WriteBoxEmpty(Accent);
-            DrawLogoInsideBox(Accent, ConsoleColor.Green, ConsoleColor.DarkGreen, SubAccent);
+            UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+            UiCore.AppendLogoBlock(sb, theme, QuickHwLine);
 
-            Console.Write("  ");
-            Console.ForegroundColor = Accent;
-            Console.Write("║");
-            string leftPart = "by DERRTY   •   " + VERSION + "   •   ";
-            int totalLen = leftPart.Length + modeLabel.Length;
-            int padL = (BOX_INNER - totalLen) / 2;
-            int padR = BOX_INNER - totalLen - padL;
-            Console.Write(new string(' ', padL));
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.Write(leftPart);
-            Console.ForegroundColor = Accent;
-            Console.Write(modeLabel);
-            Console.Write(new string(' ', padR));
-            Console.Write("║");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.ResetColor();
+            UiCore.AppendWideCardTop(sb, theme, "", "СИСТЕМА И ДИСКИ");
+            AppendMainMenuRow(sb, theme, "[1] ", "Оптимизация ОС (2 режима)",   "Baseline и Pro Gaming");
+            AppendMainMenuRow(sb, theme, "[2] ", "Диски, место и SMART SSD",    "TRIM, износ, температура");
+            AppendMainMenuRow(sb, theme, "[3] ", "Система и отчёт (.txt)",      "Железо, драйверы, экспорт");
+            AppendMainMenuRow(sb, theme, "[4] ", "Проверка файлов (DISM/SFC)",  "Целостность компонентов ОС");
+            AppendMainMenuRow(sb, theme, "[5] ", "Очистка временных файлов",    "Безопасный фильтр >24 ч.");
+            UiCore.AppendWideCardBottom(sb, theme);
 
-            if (QuickHwLine.Length > 0)
-            {
-                WriteBoxCenter(QuickHwLine, Accent, ConsoleColor.DarkGray);
-            }
+            UiCore.AppendPanelEmpty(sb, theme);
 
-            Console.Write("  ");
-            Console.ForegroundColor = Accent;
-            Console.Write("╠" + new string(CH_DBLH, COL_LEFT) + "╦" + new string(CH_DBLH, COL_RIGHT) + "╣");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.ResetColor();
+            UiCore.AppendWideCardTop(sb, theme, "", "СЕТЬ, ПИТАНИЕ И ТЮНИНГ");
+            AppendMainMenuRow(sb, theme, "[6] ", "Сеть, пинг и сброс DNS",      "Тест 1.1.1.1 и flushdns");
+            AppendMainMenuRow(sb, theme, "[7] ", "Автозагрузка и процессы",     "Менеджер StartupApproved");
+            AppendMainMenuRow(sb, theme, "[8] ", "Режим прерываний (MSI Mode)", "PCI: GPU, Сеть, USB, NVMe");
+            AppendMainMenuRow(sb, theme, "[9] ", "Питание, буст ЦП и таймер",   "Turbo Boost и тест 1 мс");
+            AppendMainMenuRow(sb, theme, "[10]", "Бэкап и откат настроек",      "SHA-256 откат и точка ОС");
+            UiCore.AppendWideCardBottom(sb, theme);
 
-            WriteSplitEmpty(Accent);
-            WriteSplitRow(Accent, "[1] ", "Оптимизация ОС (2 режима)",  "[6] ", "Сеть, пинг и сброс DNS");
-            WriteSplitRow(Accent, "[2] ", "Диски, место и SMART SSD",   "[7] ", "Автозагрузка и процессы");
-            WriteSplitRow(Accent, "[3] ", "Система и отчёт (.txt)",     "[8] ", "Режим прерываний (MSI Mode)");
-            WriteSplitRow(Accent, "[4] ", "Проверка файлов (DISM/SFC)", "[9] ", "Питание, буст ЦП и таймер");
-            WriteSplitRow(Accent, "[5] ", "Очистка временных файлов",   "[10]", "Бэкап и откат настроек");
-            WriteSplitEmpty(Accent);
+            UiCore.AppendPanelEmpty(sb, theme);
 
-            Console.Write("  ");
-            Console.ForegroundColor = Accent;
-            Console.Write("╠" + new string(CH_DBLH, COL_LEFT) + "╩" + new string(CH_DBLH, COL_RIGHT) + "╣");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.ResetColor();
+            string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
+            UiCore.AppendHudBottom(sb, theme, "0", "Назад к выбору устройства", s0Tag);
 
-            WriteBoxCenter("[0]  Назад к выбору устройства", Accent, ConsoleColor.DarkGray);
-            WriteBoxBottom(Accent);
+            UiCore.FlushFrame(sb);
+        }
+
+        static void AppendMainMenuRow(StringBuilder sb, UiTheme theme, string key, string title, string hint)
+        {
+            string line =
+                "  " +
+                UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(key, 4) + UiCore.Normal() +
+                " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(title, 29) +
+                "  " + UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.CH_DASH + "  " +
+                UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(hint, 34);
+            UiCore.AppendWideCardRow(sb, theme, line);
         }
 
         // ==================== [1] ВЫБОР РЕЖИМА ОПТИМИЗАЦИИ ====================
         static void MenuOptimizationModes()
         {
             string devTag = IsLaptop ? "LAPTOP" : "DESKTOP";
+            UiTheme theme = UiCore.CurrentTheme;
 
             while (true)
             {
-                Console.Clear();
-                Console.WriteLine();
+                StringBuilder sb = new StringBuilder(4096);
+                UiCore.BeginFrame(sb, 12, false);
 
-                WriteBoxTop(Accent);
-                WriteBoxCenter("РЕЖИМЫ ОПТИМИЗАЦИИ ОС   //   " + devTag, Accent, ConsoleColor.White);
-                WriteBoxSep(Accent);
-                WriteBoxEmpty(Accent);
+                UiCore.AppendHudTop(sb, theme, "РЕЖИМЫ ОПТИМИЗАЦИИ // " + devTag);
+                UiCore.AppendPanelEmpty(sb, theme);
+                UiCore.AppendPanelRow(sb, theme,
+                    "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " + UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) +
+                    "ВЫБЕРИТЕ ПРОФИЛЬ АУДИТА И ОПТИМИЗАЦИИ WINDOWS" + UiCore.Normal());
+                UiCore.AppendPanelEmpty(sb, theme);
 
-                DrawTwoCardsRow(Accent,
-                    "┌────────────────────────────┐ ", ConsoleColor.Cyan,
-                    "┌────────────────────────────┐ ", Accent);
+                UiCore.AppendHalfCardPair(
+                    sb, theme,
+                    "1", "BASELINE", "", false,
+                    "Базовая очистка ОС",
+                    "Реклама, GameDVR, эффекты",
+                    "2", "PRO GAMING", "РЕКОМ.", true,
+                    "100% проверенный стек",
+                    IsLaptop ? "Game Mode + меню Turbo Boost" : "AC питание, Game Mode, твики");
 
-                DrawTwoCardsContent(Accent,
-                    "│", ConsoleColor.Cyan, PadCenter("[1]  BASELINE", 28), ConsoleColor.White, "│", "░",
-                    "│", Accent,            PadCenter("[2]  PRO GAMING", 28), ConsoleColor.White, "│", "░");
-
-                DrawTwoCardsContent(Accent,
-                    "│", ConsoleColor.Cyan, PadCenter("Базовая очистка ОС", 28), ConsoleColor.Cyan, "│", "░",
-                    "│", Accent,            PadCenter("100% проверенный стек", 28), Accent, "│", "░");
-
-                DrawTwoCardsBottom(Accent,
-                    "└────────────────────────────┘", ConsoleColor.Cyan,
-                    "└────────────────────────────┘", Accent);
-
-                DrawTwoCardsShadow(Accent);
-                WriteBoxEmpty(Accent);
-                WriteBoxSep(Accent);
-                WriteBoxCenter("[0]  Назад в главное меню", Accent, ConsoleColor.DarkGray);
-                WriteBoxBottom(Accent);
+                UiCore.AppendPanelEmpty(sb, theme);
+                UiCore.AppendHudBottom(sb, theme, "0", "Назад в главное меню", devTag);
+                UiCore.FlushFrame(sb);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
                 if (!IsLaptop)
@@ -2200,9 +3127,7 @@ namespace DerrtyOptimizer
                 }
                 DrawAdviceBox("ЧТО ВЫБРАТЬ", tips);
 
-                Console.ForegroundColor = Accent;
-                Console.Write("\n  Выберите режим > ");
-                Console.ResetColor();
+                UiCore.WritePrompt("Выберите режим [0-2]");
                 string rawCh = Console.ReadLine();
                 if (rawCh == null) return;
                 string ch = rawCh.Trim();
@@ -2221,9 +3146,7 @@ namespace DerrtyOptimizer
                 }
                 else
                 {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("  Введи 1, 2 или 0.");
-                    Console.ResetColor();
+                    UiCore.WriteLine("  Введи 1, 2 или 0.", UiCore.SEM_ERR, false);
                     Thread.Sleep(700);
                 }
             }
@@ -2234,9 +3157,9 @@ namespace DerrtyOptimizer
             string profileName = isProGaming ? "PRO GAMING" : "BASELINE";
             string devTag = IsLaptop ? "LAPTOP" : "DESKTOP";
 
-            Console.Clear();
-            PrintHeader("АУДИТ: " + profileName + "  //  " + devTag);
-            Console.WriteLine("  Сканирую параметры системы...\n");
+            UiCore.BeginScreen("АУДИТ: " + profileName + "  //  " + devTag);
+            UiCore.WriteLine("  Сканирую параметры системы...", UiCore.TEXT_SECONDARY, false);
+            UiCore.WriteEmptyLine();
 
             List<CheckItem> checks = isProGaming ? RunProGamingChecks() : RunBaselineChecks();
             int score = PrintAuditResults(checks);
@@ -2262,14 +3185,13 @@ namespace DerrtyOptimizer
                 return;
             }
 
-            Console.ForegroundColor = Accent;
-            Console.WriteLine("\n  Будут применены следующие безопасные правки:");
-            Console.ResetColor();
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Будут применены следующие безопасные правки:", UiCore.CurrentTheme.Accent, true);
             for (int i = 0; i < checks.Count; i++)
             {
                 if (!checks[i].Passed && checks[i].ApplyFix != null)
                 {
-                    Console.WriteLine("    • " + checks[i].FixDescription);
+                    UiCore.WriteLine("    \u2022 " + checks[i].FixDescription, UiCore.TEXT_PRIMARY, false);
                 }
             }
 
@@ -2285,10 +3207,11 @@ namespace DerrtyOptimizer
             }
             DrawAdviceBox("СОВЕТ", applyTips);
 
-            Console.Write("\n  Применить режим " + profileName + "? [Y/N]: ");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteInlinePrompt("Применить режим " + profileName + "? [Y/N]: ");
             if (!IsYesInput(Console.ReadLine()))
             {
-                Console.WriteLine("  Отменено. Ничего не изменено.");
+                UiCore.WriteLine("  Отменено. Ничего не изменено.", UiCore.TEXT_SECONDARY, false);
                 Pause();
                 return;
             }
@@ -2296,18 +3219,17 @@ namespace DerrtyOptimizer
             string bErr;
             if (!EnsureBackupWithAclPrompt(out bErr))
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("\n  Остановка: не удалось создать или проверить защищённый бэкап (" + bErr + ").");
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Остановка: не удалось создать или проверить защищённый бэкап (" + bErr + ").", UiCore.SEM_ERR, true);
                 Pause();
                 return;
             }
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("\n  Резервная копия проверена: " + BackupPath);
-            Console.ResetColor();
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Резервная копия проверена: " + BackupPath, UiCore.TEXT_SECONDARY, false);
 
             bool needsReboot = false;
-            Console.WriteLine("\n  Применяю настройки...");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Применяю настройки...", UiCore.TEXT_PRIMARY, false);
             for (int i = 0; i < checks.Count; i++)
             {
                 if (!checks[i].Passed && checks[i].ApplyFix != null)
@@ -2316,15 +3238,11 @@ namespace DerrtyOptimizer
                     {
                         checks[i].ApplyFix();
                         if (checks[i].NeedsReboot) needsReboot = true;
-                        Console.ForegroundColor = ConsoleColor.Green;
-                        Console.WriteLine("    [OK] " + checks[i].Name);
-                        Console.ResetColor();
+                        UiCore.WriteLine("    [OK] " + checks[i].Name, UiCore.SEM_OK, false);
                     }
                     catch (Exception ex)
                     {
-                        Console.ForegroundColor = ConsoleColor.Red;
-                        Console.WriteLine("    [ERR] " + checks[i].Name + ": " + ex.Message);
-                        Console.ResetColor();
+                        UiCore.WriteLine("    [ERR] " + checks[i].Name + ": " + ex.Message, UiCore.SEM_ERR, false);
                     }
                 }
             }
@@ -2340,19 +3258,19 @@ namespace DerrtyOptimizer
                 OfferQuickTempClean();
             }
 
-            Console.WriteLine("\n  Повторная проверка системы...");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Повторная проверка системы...", UiCore.TEXT_SECONDARY, false);
             Thread.Sleep(500);
-            Console.Clear();
-            PrintHeader("ИТОГ РЕЖИМА " + profileName + "  //  " + devTag);
+            UiCore.BeginScreen("ИТОГ РЕЖИМА " + profileName + "  //  " + devTag);
 
             List<CheckItem> afterChecks = isProGaming ? RunProGamingChecks() : RunBaselineChecks();
             int newScore = PrintAuditResults(afterChecks);
 
-            Console.WriteLine();
-            WriteBoxTop(ConsoleColor.Green);
-            WriteBoxCenter(string.Format("РЕЗУЛЬТАТ ({0}):  {1} / {2}", profileName, newScore, afterChecks.Count), ConsoleColor.Green, ConsoleColor.White);
-            WriteBoxCenter(isProGaming ? "Система настроена под игры — приятной игры!" : "Базовая оптимизация завершена!", ConsoleColor.Green, ConsoleColor.Green);
-            WriteBoxBottom(ConsoleColor.Green);
+            UiCore.DrawResultBox("ИТОГ ОПТИМИЗАЦИИ", new string[]
+            {
+                UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("РЕЗУЛЬТАТ ({0}):  {1} / {2}", profileName, newScore, afterChecks.Count) + UiCore.Normal(),
+                UiCore.Fg(UiCore.SEM_OK) + (isProGaming ? "Система настроена под игры — приятной игры!" : "Базовая оптимизация завершена!")
+            }, UiCore.SEM_OK);
 
             List<AdviceItem> postTips = new List<AdviceItem>();
             if (needsReboot)
@@ -2373,7 +3291,8 @@ namespace DerrtyOptimizer
 
         static void OfferQuickTempClean()
         {
-            Console.Write("\n  Заодно очистить старые временные файлы (>24 ч. в Temp)? [Y/N]: ");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteInlinePrompt("Заодно очистить старые временные файлы (>24 ч. в Temp)? [Y/N]: ");
             if (IsYesInput(Console.ReadLine()))
             {
                 long freedBytes = 0;
@@ -2385,9 +3304,7 @@ namespace DerrtyOptimizer
                     CleanFolderSafe(userTemp, cutoff, ref freedBytes, ref deletedFiles);
                 }
                 CleanFolderSafe(WindowsTempDir, cutoff, ref freedBytes, ref deletedFiles);
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.WriteLine(string.Format("  Очищено файлов: {0}, освобождено: {1:F1} МБ.", deletedFiles, freedBytes / 1048576.0));
-                Console.ResetColor();
+                UiCore.WriteLine(string.Format("  Очищено файлов: {0}, освобождено: {1:F1} МБ.", deletedFiles, freedBytes / 1048576.0), UiCore.SEM_OK, false);
             }
         }
 
@@ -2632,30 +3549,34 @@ namespace DerrtyOptimizer
             for (int i = 0; i < checks.Count; i++) if (checks[i].Passed) score++;
 
             double ratio = checks.Count > 0 ? ((double)score / checks.Count) : 0;
-            ConsoleColor scoreCol = (ratio >= 0.8 ? ConsoleColor.Green : (ratio >= 0.5 ? ConsoleColor.Yellow : ConsoleColor.Red));
+            Rgb scoreRgb = (ratio >= 0.8 ? UiCore.SEM_OK : (ratio >= 0.5 ? UiCore.SEM_WARN : UiCore.SEM_ERR));
 
             int barLen = 20;
             int filled = (int)Math.Round(ratio * barLen);
 
-            Console.Write("  ОЦЕНКА:  [");
-            Console.ForegroundColor = scoreCol;
-            Console.Write(new string(CH_BLOCK, filled));
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.Write(new string(CH_SHADE, barLen - filled));
-            Console.ResetColor();
-            Console.Write("]  ");
-            Console.ForegroundColor = scoreCol;
-            Console.WriteLine(string.Format("{0} / {1}\n", score, checks.Count));
-            Console.ResetColor();
+            StringBuilder sb = new StringBuilder(1024);
+            string pad = UiCore.LeftMargin();
+            sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+            sb.Append(pad + "  " + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ОЦЕНКА:  [" +
+                UiCore.Fg(scoreRgb) + new string(CH_BLOCK, filled) +
+                UiCore.Fg(UiCore.BORDER_MUTED) + new string(CH_TRACK, barLen - filled) +
+                UiCore.Fg(UiCore.TEXT_PRIMARY) + "]  " +
+                UiCore.Bold() + UiCore.Fg(scoreRgb) + string.Format("{0} / {1}", score, checks.Count));
+            sb.Append(UiCore.CanvasEol());
+            sb.Append(UiCore.CanvasEol());
 
             for (int i = 0; i < checks.Count; i++)
             {
                 CheckItem c = checks[i];
-                Console.ForegroundColor = c.Passed ? ConsoleColor.Green : ConsoleColor.Yellow;
-                Console.Write(c.Passed ? "  [OK] " : "  [!]  ");
-                Console.ResetColor();
-                Console.WriteLine(string.Format("{0,-38} -> {1}", c.Name, c.CurrentState));
+                Rgb stCol = c.Passed ? UiCore.SEM_OK : UiCore.SEM_WARN;
+                sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+                sb.Append(pad + UiCore.Bold() + UiCore.Fg(stCol) + (c.Passed ? "  [OK] " : "  [!]  ") + UiCore.Normal());
+                sb.Append(UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(c.Name, 40) + " " +
+                    UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.CH_ARROW + " " +
+                    UiCore.Fg(c.Passed ? UiCore.TEXT_SECONDARY : UiCore.SEM_WARN) + c.CurrentState);
+                sb.Append(UiCore.CanvasEol());
             }
+            UiCore.FlushFrame(sb);
             return score;
         }
 
@@ -2665,9 +3586,8 @@ namespace DerrtyOptimizer
             if (Regex.IsMatch(bcd, @"(?mi)^\s*(useplatformclock|disabledynamictick|useplatformtick)\s+(yes|true|1|да)\b") ||
                 Regex.IsMatch(bcd, @"(?mi)^\s*tscsyncpolicy\s+(legacy|enhanced)\b"))
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("\n  [ВНИМАНИЕ] В загрузчике bcdedit найдены сторонние флаги таймеров (useplatformclock/disabledynamictick/useplatformtick/tscsyncpolicy)!");
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  [ВНИМАНИЕ] В загрузчике bcdedit найдены сторонние флаги таймеров (useplatformclock/disabledynamictick/useplatformtick/tscsyncpolicy)!", UiCore.SEM_ERR, true);
             }
 
             try
@@ -2681,9 +3601,8 @@ namespace DerrtyOptimizer
                         {
                             if (mo["VirtualizationBasedSecurityStatus"] != null && Convert.ToInt32(mo["VirtualizationBasedSecurityStatus"]) == 2)
                             {
-                                Console.ForegroundColor = ConsoleColor.Yellow;
-                                Console.WriteLine("\n  [ИНФО] Включена изоляция ядра (VBS/HVCI) — при желании отключается вручную в Безопасности Windows.");
-                                Console.ResetColor();
+                                UiCore.WriteEmptyLine();
+                                UiCore.WriteLine("  [ИНФО] Включена изоляция ядра (VBS/HVCI) — при желании отключается вручную в Безопасности Windows.", UiCore.SEM_WARN, false);
                             }
                         }
                     }
@@ -2695,12 +3614,9 @@ namespace DerrtyOptimizer
         // ==================== [2] ДИСКИ И SMART SSD ====================
         static void MenuDisksAndSmart()
         {
-            Console.Clear();
-            PrintHeader("ДИСКИ, СВОБОДНОЕ МЕСТО И SMART SSD");
+            UiCore.BeginScreen("ДИСКИ, СВОБОДНОЕ МЕСТО И SMART SSD");
 
-            Console.ForegroundColor = Accent;
-            Console.WriteLine("  Логические диски:");
-            Console.ResetColor();
+            UiCore.WriteLine("  Логические диски:", UiCore.CurrentTheme.Accent, true);
 
             bool lowSpace = false;
             foreach (DriveInfo d in DriveInfo.GetDrives())
@@ -2713,28 +3629,27 @@ namespace DerrtyOptimizer
                         double freeGb = d.AvailableFreeSpace / 1073741824.0;
                         double pct = (freeGb / totalGb) * 100.0;
                         if (pct < 15.0) lowSpace = true;
-                        Console.ForegroundColor = (pct < 15.0 ? ConsoleColor.Red : ConsoleColor.Green);
-                        Console.WriteLine(string.Format("    {0,-4} Свободно: {1,6:F1} ГБ / {2,6:F1} ГБ ({3:F1}%)", d.Name, freeGb, totalGb, pct));
-                        Console.ResetColor();
+                        Rgb col = (pct < 15.0 ? UiCore.SEM_ERR : UiCore.SEM_OK);
+                        UiCore.WriteLine(string.Format("    {0,-4} Свободно: {1,6:F1} ГБ / {2,6:F1} ГБ ({3:F1}%)", d.Name, freeGb, totalGb, pct), col, false);
                     }
                 }
                 catch { }
             }
 
-            Console.ForegroundColor = Accent;
-            Console.WriteLine("\n  Статус TRIM:");
-            Console.ResetColor();
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Статус TRIM:", UiCore.CurrentTheme.Accent, true);
             int trimDisabled = GetRegInt(RegistryHive.LocalMachine, REG_FS, "NtfsDisableDeleteNotify", 0);
             bool trimOn = (trimDisabled == 0);
-            Console.ForegroundColor = trimOn ? ConsoleColor.Green : ConsoleColor.Red;
-            Console.WriteLine("    NTFS TRIM: " + (trimOn ? "Включён (норма)" : "Отключён (код " + trimDisabled + ")"));
-            Console.ResetColor();
+            UiCore.WriteLine("    NTFS TRIM: " + (trimOn ? "Включён (норма)" : "Отключён (код " + trimDisabled + ")"), trimOn ? UiCore.SEM_OK : UiCore.SEM_ERR, false);
 
-            Console.ForegroundColor = Accent;
-            Console.WriteLine("\n  Здоровье и датчики SMART:");
-            Console.ResetColor();
-            string smartOut = RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,HealthStatus | Format-Table -AutoSize | Out-String -Width 220; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize | Out-String -Width 220\"");
-            Console.WriteLine(TrimLinesRight(smartOut));
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Здоровье и датчики SMART:", UiCore.CurrentTheme.Accent, true);
+            string smartOut = TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,HealthStatus | Format-Table -AutoSize | Out-String -Width 220; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize | Out-String -Width 220\""));
+            string[] smartLines = smartOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
+            for (int i = 0; i < smartLines.Length; i++)
+            {
+                UiCore.WriteLine("  " + smartLines[i], UiCore.TEXT_PRIMARY, false);
+            }
 
             List<AdviceItem> tips = new List<AdviceItem>();
             if (lowSpace)
@@ -2764,13 +3679,12 @@ namespace DerrtyOptimizer
         {
             while (true)
             {
-                Console.Clear();
-                PrintHeader("ИНФОРМАЦИЯ О СИСТЕМЕ И ЭКСПОРТ ОТЧЁТА");
+                UiCore.BeginScreen("ИНФОРМАЦИЯ О СИСТЕМЕ И ЭКСПОРТ ОТЧЁТА");
 
                 int maxHz = 0;
                 double uptimeDays = 0;
 
-                Console.WriteLine("  Система:      " + GetWindowsFullLabel());
+                UiCore.WriteLine("  Система:      " + GetWindowsFullLabel(), UiCore.TEXT_PRIMARY, false);
 
                 try
                 {
@@ -2781,7 +3695,7 @@ namespace DerrtyOptimizer
                         {
                             using (mo)
                             {
-                                Console.WriteLine(string.Format("  Процессор:    {0} ({1}C/{2}T, база {3} MHz)", (mo["Name"] ?? "").ToString().Trim(), mo["NumberOfCores"], mo["NumberOfLogicalProcessors"], mo["MaxClockSpeed"]));
+                                UiCore.WriteLine(string.Format("  Процессор:    {0} ({1}C/{2}T, база {3} MHz)", (mo["Name"] ?? "").ToString().Trim(), mo["NumberOfCores"], mo["NumberOfLogicalProcessors"], mo["MaxClockSpeed"]), UiCore.TEXT_PRIMARY, false);
                             }
                         }
                     }
@@ -2795,7 +3709,7 @@ namespace DerrtyOptimizer
                     {
                         foreach (ManagementObject mo in col)
                         {
-                            using (mo) { Console.WriteLine(string.Format("  Плата:        {0} {1}", mo["Manufacturer"], mo["Product"])); }
+                            using (mo) { UiCore.WriteLine(string.Format("  Плата:        {0} {1}", mo["Manufacturer"], mo["Product"]), UiCore.TEXT_PRIMARY, false); }
                         }
                     }
                 }
@@ -2815,8 +3729,8 @@ namespace DerrtyOptimizer
                                 int hz = mo["CurrentRefreshRate"] != null ? Convert.ToInt32(mo["CurrentRefreshRate"]) : 0;
                                 if (hz > maxHz) maxHz = hz;
                                 string modeTxt = (w > 0 && h > 0 && hz > 0) ? string.Format("{0}x{1} @ {2} Hz", w, h, hz) : "Экран не подключён";
-                                Console.WriteLine(string.Format("  Видеокарта:   {0}", mo["Name"]));
-                                Console.WriteLine(string.Format("  Драйвер GPU:  {0} | Режим: {1}", mo["DriverVersion"], modeTxt));
+                                UiCore.WriteLine(string.Format("  Видеокарта:   {0}", mo["Name"]), UiCore.TEXT_PRIMARY, false);
+                                UiCore.WriteLine(string.Format("  Драйвер GPU:  {0} | Режим: {1}", mo["DriverVersion"], modeTxt), UiCore.TEXT_SECONDARY, false);
                             }
                         }
                     }
@@ -2834,13 +3748,13 @@ namespace DerrtyOptimizer
                             {
                                 double tot = Convert.ToDouble(mo["TotalVisibleMemorySize"]) / 1048576.0;
                                 double fre = Convert.ToDouble(mo["FreePhysicalMemory"]) / 1048576.0;
-                                Console.WriteLine(string.Format("  ОЗУ:          Свободно {0:F1} ГБ из {1:F1} ГБ", fre, tot));
+                                UiCore.WriteLine(string.Format("  ОЗУ:          Свободно {0:F1} ГБ из {1:F1} ГБ", fre, tot), UiCore.TEXT_PRIMARY, false);
                                 DateTime boot;
                                 if (TryParseDmtf(mo["LastBootUpTime"], out boot))
                                 {
                                     TimeSpan up = DateTime.Now - boot;
                                     uptimeDays = up.TotalDays;
-                                    Console.WriteLine(string.Format("  Аптайм ОС:    {0} дн. {1} ч. {2} мин.", up.Days, up.Hours, up.Minutes));
+                                    UiCore.WriteLine(string.Format("  Аптайм ОС:    {0} дн. {1} ч. {2} мин.", up.Days, up.Hours, up.Minutes), UiCore.TEXT_PRIMARY, false);
                                 }
                             }
                         }
@@ -2862,16 +3776,14 @@ namespace DerrtyOptimizer
                         else
                             stText = "Неизвестно";
 
-                        Console.ForegroundColor = Accent;
-                        Console.WriteLine(string.Format("  Батарея:      Заряд {0} ({1})", pctStr, stText));
-                        Console.ResetColor();
+                        UiCore.WriteLine(string.Format("  Батарея:      Заряд {0} ({1})", pctStr, stText), UiCore.CurrentTheme.Accent, false);
                     }
                 }
                 catch { }
 
                 int hagsVal = GetRegInt(RegistryHive.LocalMachine, REG_HAGS, "HwSchMode", -1);
                 string hagsTxt = (hagsVal == 2) ? "Включено" : (hagsVal == 1 ? "Отключено" : "Авто (Windows)");
-                Console.WriteLine("  HAGS (GPU):   " + hagsTxt + "  |  Modern Standby (S0ix): " + (HasModernStandby ? "Да" : "Нет"));
+                UiCore.WriteLine("  HAGS (GPU):   " + hagsTxt + "  |  Modern Standby (S0ix): " + (HasModernStandby ? "Да" : "Нет"), UiCore.TEXT_SECONDARY, false);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
                 if (maxHz > 0 && maxHz <= 60)
@@ -2889,19 +3801,11 @@ namespace DerrtyOptimizer
                 tips.Add(MakeTip("ОТЧЁТ В ФАЙЛ", ConsoleColor.Cyan, "Нажми [1], чтобы сохранить все данные ПК (BIOS, ОЗУ, диски, реестр) в .txt на Рабочий стол для диагностики."));
                 DrawAdviceBox("СОВЕТ", tips);
 
-                Console.WriteLine();
-                Console.Write("    ");
-                Console.ForegroundColor = ConsoleColor.Cyan;
-                Console.Write("[1]");
-                Console.ResetColor();
-                Console.WriteLine("  Сохранить полный отчёт ПК в .txt (на Рабочий стол)");
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("    [0]  Назад в меню");
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "  Сохранить полный отчёт ПК в .txt (на Рабочий стол)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    [0]  Назад в меню", UiCore.TEXT_SECONDARY, false);
 
-                Console.ForegroundColor = Accent;
-                Console.Write("\n  Выбор > ");
-                Console.ResetColor();
+                UiCore.WritePrompt("Выбор [0-1]");
                 string rawCh = Console.ReadLine();
                 if (rawCh == null) return;
                 string ch = rawCh.Trim();
@@ -2919,9 +3823,9 @@ namespace DerrtyOptimizer
 
         static void ExportFullReport()
         {
-            Console.Clear();
-            PrintHeader("ЭКСПОРТ ПОЛНОГО ОТЧЁТА СИСТЕМЫ (.TXT)");
-            Console.WriteLine("  Собираю полную конфигурацию железа, Windows, сети, SMART и реестра...\n");
+            UiCore.BeginScreen("ЭКСПОРТ ПОЛНОГО ОТЧЁТА СИСТЕМЫ (.TXT)");
+            UiCore.WriteLine("  Собираю полную конфигурацию железа, Windows, сети, SMART и реестра...", UiCore.TEXT_SECONDARY, false);
+            UiCore.WriteEmptyLine();
 
             StringBuilder sb = new StringBuilder();
             bool detLap = DetectedLaptop;
@@ -2929,7 +3833,7 @@ namespace DerrtyOptimizer
 
             DrawProgressBar(1, totalSteps, "Сбор данных об ОС и аптайме...");
             sb.AppendLine("========================================================================");
-            sb.AppendLine("   OPTIMIZER by DERRTY " + VERSION + "  —  ПОЛНЫЙ ДИАГНОСТИЧЕСКИЙ ОТЧЁТ ПК");
+            sb.AppendLine("   OPTIMIZER by DERRTY " + APP_VERSION + "  —  ПОЛНЫЙ ДИАГНОСТИЧЕСКИЙ ОТЧЁТ ПК");
             sb.AppendLine("========================================================================");
             sb.AppendLine("Дата создания:    " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             sb.AppendLine("Имя ПК:           " + Environment.MachineName);
@@ -3244,23 +4148,21 @@ namespace DerrtyOptimizer
                 File.WriteAllText(fullPath, sb.ToString(), new UTF8Encoding(true));
                 FileInfo fi = new FileInfo(fullPath);
 
-                Console.WriteLine("\n");
-                WriteBoxTop(ConsoleColor.Green);
-                WriteBoxLeft("  ОТЧЁТ УСПЕШНО СОХРАНЁН!", ConsoleColor.Green, ConsoleColor.White);
-                WriteBoxLeft("  Файл:   " + fileName, ConsoleColor.Green, ConsoleColor.Green);
-                WriteBoxLeft("  Папка:  " + targetDir, ConsoleColor.Green, ConsoleColor.Gray);
-                WriteBoxLeft(string.Format("  Размер: {0:F1} КБ", fi.Length / 1024.0), ConsoleColor.Green, ConsoleColor.Gray);
-                WriteBoxBottom(ConsoleColor.Green);
+                UiCore.WriteEmptyLine();
+                UiCore.DrawResultBox("ОТЧЁТ УСПЕШНО СОХРАНЁН", new string[]
+                {
+                    UiCore.Bold() + UiCore.Fg(UiCore.SEM_OK) + "Файл: " + fileName + UiCore.Normal(),
+                    UiCore.Fg(UiCore.TEXT_SECONDARY) + "Папка: " + UiCore.TruncatePlain(targetDir, 60),
+                    UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("Размер: {0:F1} КБ", fi.Length / 1024.0)
+                }, UiCore.SEM_OK);
 
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("\n  Файл сохранён на Рабочий стол — открой его обычным двойным кликом.");
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Файл сохранён на Рабочий стол — открой его обычным двойным кликом.", UiCore.TEXT_SECONDARY, false);
             }
             catch (Exception ex)
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("\n  Ошибка сохранения файла: " + ex.Message);
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Ошибка сохранения файла: " + ex.Message, UiCore.SEM_ERR, true);
             }
 
             Pause();
@@ -3311,13 +4213,32 @@ namespace DerrtyOptimizer
             if (filled < 0) filled = 0;
             if (filled > barWidth) filled = barWidth;
             int pct = (int)Math.Round(((double)current / total) * 100.0);
-            Console.Write("\r  [");
-            Console.ForegroundColor = Accent;
-            Console.Write(new string(CH_BLOCK, filled));
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.Write(new string(CH_SHADE, barWidth - filled));
-            Console.ResetColor();
-            Console.Write(string.Format("] {0,3}%  {1}", pct, PadFixed(label, 42)));
+            string pad = UiCore.LeftMargin();
+
+            if (UiCore.TrueColorEnabled)
+            {
+                string line =
+                    "\r" +
+                    UiCore.Bg(UiCore.BG_CANVAS) +
+                    pad +
+                    UiCore.Fg(UiCore.TEXT_PRIMARY) + "  [" +
+                    UiCore.Fg(UiCore.CurrentTheme.Accent) + new string(CH_BLOCK, filled) +
+                    UiCore.Fg(UiCore.BORDER_MUTED) + new string(CH_TRACK, barWidth - filled) +
+                    UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("] {0,3}%  ", pct) +
+                    UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(label, 42) +
+                    UiCore.Normal() + UiCore.Bg(UiCore.BG_CANVAS) + UiCore.Fg(UiCore.TEXT_PRIMARY) + UiCore.CLEAR_EOL;
+                Console.Write(line);
+            }
+            else
+            {
+                Console.Write("\r" + pad + "  [");
+                Console.ForegroundColor = Accent;
+                Console.Write(new string(CH_BLOCK, filled));
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.Write(new string(CH_TRACK, barWidth - filled));
+                Console.ResetColor();
+                Console.Write(string.Format("] {0,3}%  {1}", pct, PadFixed(label, 42)));
+            }
         }
 
         static void AppendStartupKey(StringBuilder sb, RegistryHive hive, string sub, string tag)
@@ -3340,10 +4261,9 @@ namespace DerrtyOptimizer
         // ==================== [4] DISM И SFC ====================
         static void MenuDismSfc()
         {
-            Console.Clear();
-            PrintHeader("ПРОВЕРКА ЦЕЛОСТНОСТИ WINDOWS (DISM + SFC)");
-            Console.WriteLine("  Этап 1: DISM /RestoreHealth — чинит хранилище компонентов Windows.");
-            Console.WriteLine("  Этап 2: SFC /scannow        — проверяет и восстанавливает системные файлы.");
+            UiCore.BeginScreen("ПРОВЕРКА ЦЕЛОСТНОСТИ WINDOWS (DISM + SFC)");
+            UiCore.WriteLine("  Этап 1: DISM /RestoreHealth — чинит хранилище компонентов Windows.", UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("  Этап 2: SFC /scannow        — проверяет и восстанавливает системные файлы.", UiCore.TEXT_PRIMARY, false);
 
             List<AdviceItem> tips = new List<AdviceItem>();
             tips.Add(MakeTip("КОГДА ЗАПУСКАТЬ", Accent, "Жми Y, если Windows подтормаживает, вылетают ошибки, синие экраны или не ставятся обновления."));
@@ -3351,41 +4271,43 @@ namespace DerrtyOptimizer
             tips.Add(MakeTip("ЕСЛИ ВСЁ ОК", ConsoleColor.Green, "Если система работает стабильно — просто так гонять проверку не нужно, нажми N."));
             DrawAdviceBox("СОВЕТ", tips);
 
-            Console.Write("\n  Запустить DISM + SFC сейчас? [Y/N]: ");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteInlinePrompt("Запустить DISM + SFC сейчас? [Y/N]: ");
             if (!IsYesInput(Console.ReadLine()))
             {
                 Pause();
                 return;
             }
 
-            Console.WriteLine("\n  --- Этап 1/2: DISM /RestoreHealth ---");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  --- Этап 1/2: DISM /RestoreHealth ---", UiCore.CurrentTheme.Accent, true);
             RunLive(ExeDism, "/Online /Cleanup-Image /RestoreHealth");
 
-            Console.WriteLine("\n  --- Этап 2/2: SFC /scannow ---");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  --- Этап 2/2: SFC /scannow ---", UiCore.CurrentTheme.Accent, true);
             RunLive(ExeSfc, "/scannow");
 
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine("\n  Проверка целостности завершена.");
-            Console.ResetColor();
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Проверка целостности завершена.", UiCore.SEM_OK, true);
             Pause();
         }
 
         // ==================== [5] ОЧИСТКА TEMP ====================
         static void MenuTempCleaner()
         {
-            Console.Clear();
-            PrintHeader("БЕЗОПАСНАЯ ОЧИСТКА ВРЕМЕННЫХ ФАЙЛОВ");
+            UiCore.BeginScreen("БЕЗОПАСНАЯ ОЧИСТКА ВРЕМЕННЫХ ФАЙЛОВ");
             string userTemp = GetSafeUserTempDir();
-            Console.WriteLine("  Папки: " + (string.IsNullOrEmpty(userTemp) ? "(недоступна)" : userTemp));
-            Console.WriteLine("         " + WindowsTempDir);
-            Console.WriteLine("  Фильтр: только файлы старше 24 ч. (создание и изменение), без Junction.");
+            UiCore.WriteLine("  Папки: " + (string.IsNullOrEmpty(userTemp) ? "(недоступна)" : userTemp), UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("         " + WindowsTempDir, UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("  Фильтр: только файлы старше 24 ч. (создание и изменение), без Junction.", UiCore.TEXT_SECONDARY, false);
 
             List<AdviceItem> tips = new List<AdviceItem>();
             tips.Add(MakeTip("ЧТО УДАЛИТСЯ", ConsoleColor.Green, "Только старый временный мусор Windows. Игры, кэш шейдеров, свежие установщики и личные файлы не пострадают."));
             tips.Add(MakeTip("КОГДА ЧИСТИТЬ", Accent, "Запускай раз в 2-4 недели. Перед нажатием Y лучше закрыть браузер и игры, чтобы очистилось больше файлов."));
             DrawAdviceBox("СОВЕТ", tips);
 
-            Console.Write("\n  Начать очистку? [Y/N]: ");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteInlinePrompt("Начать очистку? [Y/N]: ");
             if (!IsYesInput(Console.ReadLine()))
             {
                 Pause();
@@ -3402,9 +4324,8 @@ namespace DerrtyOptimizer
             }
             CleanFolderSafe(WindowsTempDir, cutoff, ref freedBytes, ref deletedFiles);
 
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine(string.Format("\n  Готово! Удалено файлов: {0}, освобождено: {1:F1} МБ.", deletedFiles, freedBytes / 1048576.0));
-            Console.ResetColor();
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine(string.Format("  Готово! Удалено файлов: {0}, освобождено: {1:F1} МБ.", deletedFiles, freedBytes / 1048576.0), UiCore.SEM_OK, true);
             Pause();
         }
 
@@ -3533,8 +4454,7 @@ namespace DerrtyOptimizer
         // ==================== [6] СЕТЬ И ПИНГ ====================
         static void MenuNetworkCheck()
         {
-            Console.Clear();
-            PrintHeader("ДИАГНОСТИКА СЕТИ И ПИНГА (1.1.1.1)");
+            UiCore.BeginScreen("ДИАГНОСТИКА СЕТИ И ПИНГА (1.1.1.1)");
 
             List<long> times = new List<long>();
             int lost = 0;
@@ -3548,20 +4468,18 @@ namespace DerrtyOptimizer
                         if (rep.Status == IPStatus.Success)
                         {
                             times.Add(rep.RoundtripTime);
-                            Console.WriteLine(string.Format("    Пакет #{0}: {1} мс", i, rep.RoundtripTime));
+                            UiCore.WriteLine(string.Format("    Пакет #{0}: {1} мс", i, rep.RoundtripTime), UiCore.TEXT_PRIMARY, false);
                         }
                         else
                         {
                             lost++;
-                            Console.ForegroundColor = ConsoleColor.Red;
-                            Console.WriteLine(string.Format("    Пакет #{0}: ПОТЕРЯ ({1})", i, rep.Status));
-                            Console.ResetColor();
+                            UiCore.WriteLine(string.Format("    Пакет #{0}: ПОТЕРЯ ({1})", i, rep.Status), UiCore.SEM_ERR, true);
                         }
                     }
                     catch
                     {
                         lost++;
-                        Console.WriteLine(string.Format("    Пакет #{0}: Ошибка сети", i));
+                        UiCore.WriteLine(string.Format("    Пакет #{0}: Ошибка сети", i), UiCore.SEM_ERR, false);
                     }
                     Thread.Sleep(150);
                 }
@@ -3579,9 +4497,8 @@ namespace DerrtyOptimizer
                     sum += times[i];
                 }
                 avg = (double)sum / times.Count;
-                Console.ForegroundColor = Accent;
-                Console.WriteLine(string.Format("\n  Итог: Min={0} мс | Avg={1:F1} мс | Max={2} мс | Потерь={3}/8", min, avg, max, lost));
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine(string.Format("  Итог: Min={0} мс | Avg={1:F1} мс | Max={2} мс | Потерь={3}/8", min, avg, max, lost), UiCore.CurrentTheme.Accent, true);
             }
 
             List<AdviceItem> tips = new List<AdviceItem>();
@@ -3604,70 +4521,420 @@ namespace DerrtyOptimizer
             tips.Add(MakeTip("СБРОС DNS", Accent, "Нажми Y, если сайты открываются долго или игра не пускает на сервер. Это безопасно и занимает секунду."));
             DrawAdviceBox("СОВЕТ", tips);
 
-            Console.Write("\n  Сбросить кэш DNS (ipconfig /flushdns)? [Y/N]: ");
+            UiCore.WriteEmptyLine();
+            UiCore.WriteInlinePrompt("Сбросить кэш DNS (ipconfig /flushdns)? [Y/N]: ");
             if (IsYesInput(Console.ReadLine()))
             {
-                Console.WriteLine("  " + RunCmd(ExeIpConfig, "/flushdns").Trim());
+                string flushOut = TrimLinesRight(RunCmd(ExeIpConfig, "/flushdns"));
+                string[] fLines = flushOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < fLines.Length; i++)
+                {
+                    UiCore.WriteLine("  " + fLines[i], UiCore.SEM_OK, false);
+                }
             }
 
             Pause();
         }
 
-        // ==================== [7] АВТОЗАГРУЗКА И ПРОЦЕССЫ ====================
-        static void MenuStartupAndProcesses()
+        // ==================== [7] МЕНЕДЖЕР АВТОЗАГРУЗКИ И ПРОЦЕССЫ ====================
+        const string REG_STARTUP_APPROVED_RUN    = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        const string REG_STARTUP_APPROVED_RUN_LM = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        const string REG_STARTUP_APPROVED_RUN32  = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32";
+        const string REG_STARTUP_APPROVED_FLD_CU = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+        const string REG_STARTUP_APPROVED_FLD_LM = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+
+        static readonly string[] SystemStartupMarkers = new string[]
         {
-            Console.Clear();
-            PrintHeader("АВТОЗАГРУЗКА И ТОП-10 ПРОЦЕССОВ ПО ОЗУ");
+            "securityhealth", "windowsdefender", "msascui", "msmpeng", "wdag",
+            "avp.exe", "kaspersky", "eset", "egui", "avast", "avgui", "bitdefender", "bdagent",
+            "drweb", "malwarebytes", "mcafee", "norton", "sophos", "crowdstrike", "sentinel",
+            "rtkauduservice", "rtkngui", "rtkhdaud", "ravbg64", "rthdvcpl", "realtek",
+            "nahimic", "dolby", "waves", "maxxaudio", "conexant", "cxutilsvc", "soundblaster", "ctxfispi",
+            "igfx", "igcc", "intelgraphics", "nvbackend", "nvcontainer", "nvtray", "nvdisplay", "nvidia",
+            "radeonsoftware", "amdrsserv", "amdnoisesuppression", "atikmdag", "displaylink", "iastor",
+            "syntpenh", "syntphelper", "etdctrl", "elan", "apoint", "alps",
+            "ctfmon", "textinputhost", "hpquicklaunch", "hpsystemevent", "delltouchpad",
+            "lenovovantage", "asusosd", "vboxtray", "vmtoolsd"
+        };
 
-            Console.ForegroundColor = Accent;
-            Console.WriteLine("  Топ-10 процессов по памяти:");
-            Console.ResetColor();
-
-            List<ProcMemInfo> snap = CaptureProcessMemorySnapshot();
-            int limit = Math.Min(10, snap.Count);
-            for (int i = 0; i < limit; i++)
+        static bool IsSystemStartupEntry(string name, string command)
+        {
+            string combined = ((name ?? "") + " " + (command ?? "")).ToLowerInvariant();
+            for (int i = 0; i < SystemStartupMarkers.Length; i++)
             {
-                double mb = snap[i].Bytes / 1048576.0;
-                Console.WriteLine(string.Format("    {0,2}. {1,-28} {2,7:F1} МБ", i + 1, snap[i].Name, mb));
+                if (combined.IndexOf(SystemStartupMarkers[i], StringComparison.Ordinal) >= 0)
+                    return true;
             }
-
-            Console.ForegroundColor = Accent;
-            Console.WriteLine("\n  Автозагрузка (Реестр Run):");
-            Console.ResetColor();
-            PrintStartupKey(RegistryHive.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run", "HKCU");
-            PrintStartupKey(RegistryHive.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKLM");
-
-            List<AdviceItem> tips = new List<AdviceItem>();
-            tips.Add(MakeTip("ЧТО ОТКЛЮЧИТЬ", Accent, "Убери из автозапуска всё лишнее: Steam, Epic Games, Discord, торренты и программы для подсветки."));
-            tips.Add(MakeTip("ЧТО ОСТАВИТЬ", ConsoleColor.Green, "Не трогай антивирус, драйверы звука и программы для мыши/клавиатуры."));
-            tips.Add(MakeTip("КАК УБРАТЬ", ConsoleColor.Yellow, "Нажми Ctrl+Shift+Esc -> вкладка «Автозагрузка приложений» -> правый клик по программе -> Отключить."));
-            DrawAdviceBox("СОВЕТ", tips);
-
-            Pause();
+            return false;
         }
 
-        static void PrintStartupKey(RegistryHive hive, string sub, string tag)
+        static bool IsStartupApprovedEnabled(RegistryHive hive, string approvedSubKey, string valueName)
         {
             try
             {
                 using (RegistryKey root = OpenBase(hive))
-                using (RegistryKey k = root.OpenSubKey(sub))
+                using (RegistryKey k = root.OpenSubKey(approvedSubKey))
+                {
+                    if (k == null) return true;
+                    byte[] raw = k.GetValue(valueName) as byte[];
+                    if (raw == null || raw.Length == 0) return true;
+                    return (raw[0] & 1) == 0;
+                }
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        static void SetStartupApprovedState(StartupItem item, bool enable)
+        {
+            byte[] data = new byte[12];
+            if (enable)
+            {
+                data[0] = 0x02;
+            }
+            else
+            {
+                data[0] = 0x03;
+                data[1] = 0x00;
+                data[2] = 0x00;
+                data[3] = 0x00;
+                byte[] ft = BitConverter.GetBytes(DateTime.UtcNow.ToFileTime());
+                Array.Copy(ft, 0, data, 4, 8);
+            }
+
+            using (RegistryKey root = OpenBase(item.ApprovedHive))
+            using (RegistryKey k = root.CreateSubKey(item.ApprovedSubKey))
+            {
+                if (k == null)
+                    throw new InvalidOperationException("Не удалось открыть ветку StartupApproved.");
+                k.SetValue(item.ApprovedValueName, data, RegistryValueKind.Binary);
+            }
+        }
+
+        static void CollectStartupRunKey(
+            List<StartupItem> items,
+            RegistryHive runHive,
+            string runSubKey,
+            string sourceTag,
+            RegistryHive approvedHive,
+            string approvedSubKey)
+        {
+            try
+            {
+                using (RegistryKey root = OpenBase(runHive))
+                using (RegistryKey k = root.OpenSubKey(runSubKey))
                 {
                     if (k == null) return;
-                    foreach (string name in k.GetValueNames())
+                    string[] names = k.GetValueNames();
+                    Array.Sort(names, StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < names.Length; i++)
                     {
-                        Console.WriteLine(string.Format("    [{0}] {1}", tag, name));
+                        string valName = names[i];
+                        if (string.IsNullOrEmpty(valName)) continue;
+                        object valObj = k.GetValue(valName, "", RegistryValueOptions.DoNotExpandEnvironmentNames);
+                        string cmd = (valObj != null) ? valObj.ToString() : "";
+
+                        StartupItem si = new StartupItem();
+                        si.Name = valName;
+                        si.Command = cmd;
+                        si.SourceTag = sourceTag;
+                        si.ApprovedHive = approvedHive;
+                        si.ApprovedSubKey = approvedSubKey;
+                        si.ApprovedValueName = valName;
+                        si.IsEnabled = IsStartupApprovedEnabled(approvedHive, approvedSubKey, valName);
+                        si.IsSystem = IsSystemStartupEntry(valName, cmd);
+                        items.Add(si);
                     }
                 }
             }
             catch { }
         }
 
+        static void CollectStartupFolder(
+            List<StartupItem> items,
+            Environment.SpecialFolder folder,
+            RegistryHive approvedHive,
+            string approvedSubKey)
+        {
+            try
+            {
+                string dir = Environment.GetFolderPath(folder);
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+                string[] files = Directory.GetFiles(dir);
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string fileName = Path.GetFileName(files[i]);
+                    if (string.IsNullOrEmpty(fileName)) continue;
+                    if (fileName.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    StartupItem si = new StartupItem();
+                    si.Name = fileName;
+                    si.Command = files[i];
+                    si.SourceTag = "Папка";
+                    si.ApprovedHive = approvedHive;
+                    si.ApprovedSubKey = approvedSubKey;
+                    si.ApprovedValueName = fileName;
+                    si.IsEnabled = IsStartupApprovedEnabled(approvedHive, approvedSubKey, fileName);
+                    si.IsSystem = IsSystemStartupEntry(fileName, files[i]);
+                    items.Add(si);
+                }
+            }
+            catch { }
+        }
+
+        static List<StartupItem> LoadStartupItems()
+        {
+            List<StartupItem> items = new List<StartupItem>();
+
+            CollectStartupRunKey(items,
+                RegistryHive.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run",
+                "HKCU", RegistryHive.CurrentUser, REG_STARTUP_APPROVED_RUN);
+
+            CollectStartupRunKey(items,
+                RegistryHive.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                "HKLM", RegistryHive.LocalMachine, REG_STARTUP_APPROVED_RUN_LM);
+
+            CollectStartupRunKey(items,
+                RegistryHive.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+                "HKLM32", RegistryHive.LocalMachine, REG_STARTUP_APPROVED_RUN32);
+
+            CollectStartupFolder(items,
+                Environment.SpecialFolder.Startup,
+                RegistryHive.CurrentUser, REG_STARTUP_APPROVED_FLD_CU);
+
+            CollectStartupFolder(items,
+                Environment.SpecialFolder.CommonStartup,
+                RegistryHive.LocalMachine, REG_STARTUP_APPROVED_FLD_LM);
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                items[i].Index = i + 1;
+            }
+            return items;
+        }
+
+        static void MenuStartupAndProcesses()
+        {
+            string statusBanner = "";
+            Rgb statusColor = UiCore.SEM_OK;
+
+            while (true)
+            {
+                List<ProcMemInfo> snap = CaptureProcessMemorySnapshot();
+                List<StartupItem> startupItems = LoadStartupItems();
+
+                UiTheme theme = UiCore.CurrentTheme;
+                StringBuilder sb = new StringBuilder(6144);
+                UiCore.BeginFrame(sb, 3, false);
+
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                string hdrInner = "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "АВТОЗАГРУЗКА И ТОП-10 ПРОЦЕССОВ ПО ОЗУ" + UiCore.Normal();
+                UiCore.AppendPanelRow(sb, theme, hdrInner);
+                UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад в меню", theme.Name);
+                sb.Append(UiCore.CanvasEol());
+
+                // Компактный блок Топ-10 процессов по ОЗУ (2 колонки по 5 строк, внутренняя ширина 82)
+                List<string> procRows = new List<string>();
+                int limit = Math.Min(10, snap.Count);
+                for (int r = 0; r < 5; r++)
+                {
+                    string leftCol = "";
+                    if (r < limit)
+                    {
+                        double mb = snap[r].Bytes / 1048576.0;
+                        leftCol =
+                            "  " + UiCore.Fg(theme.Accent) + string.Format("{0,2}. ", r + 1) +
+                            UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(UiCore.TruncatePlain(snap[r].Name, 21), 21) +
+                            UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("{0,7:F1} МБ", mb);
+                    }
+                    else
+                    {
+                        leftCol = new string(' ', 37);
+                    }
+
+                    string rightCol = "";
+                    int r2 = r + 5;
+                    if (r2 < limit)
+                    {
+                        double mb2 = snap[r2].Bytes / 1048576.0;
+                        rightCol =
+                            UiCore.Fg(theme.Accent) + string.Format("{0,2}. ", r2 + 1) +
+                            UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(UiCore.TruncatePlain(snap[r2].Name, 21), 21) +
+                            UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("{0,7:F1} МБ", mb2);
+                    }
+
+                    procRows.Add(
+                        UiCore.PadRightAnsi(leftCol, 38) +
+                        "  " + UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.TH_V + "  " +
+                        rightCol);
+                }
+                UiCore.DrawStandaloneCard(sb, "ТОП-10 ПРОЦЕССОВ ПО ПАМЯТИ", procRows, theme.Accent);
+                sb.Append(UiCore.CanvasEol());
+
+                // Интерактивная таблица автозагрузки (внутренняя ширина 82)
+                List<string> stRows = new List<string>();
+                if (startupItems.Count == 0)
+                {
+                    stRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Записей автозагрузки в Run и папках автозагрузки не найдено.");
+                }
+                else
+                {
+                    stRows.Add(
+                        "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                        "#    Статус  Источник  Программа");
+
+                    for (int i = 0; i < startupItems.Count; i++)
+                    {
+                        StartupItem it = startupItems[i];
+                        string idxStr = string.Format("[{0,2}]", it.Index);
+                        string stStr = it.IsEnabled ? "[ВКЛ ]" : "[ВЫКЛ]";
+                        Rgb stRgb = it.IsEnabled ? UiCore.SEM_OK : UiCore.SEM_ERR;
+                        Rgb nameRgb = it.IsEnabled ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
+
+                        string sysTag = it.IsSystem
+                            ? ("  " + UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + "[СИСТЕМА]" + UiCore.Normal())
+                            : "";
+                        int maxNameLen = it.IsSystem ? 46 : 57;
+                        string dispName = UiCore.TruncatePlain(it.Name, maxNameLen);
+
+                        string row =
+                            " " + UiCore.Bold() + UiCore.Fg(theme.Accent) + idxStr + UiCore.Normal() +
+                            " " + UiCore.Bold() + UiCore.Fg(stRgb) + stStr + UiCore.Normal() +
+                            "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(it.SourceTag, 7) +
+                            " " + UiCore.Fg(nameRgb) + dispName + sysTag;
+                        stRows.Add(row);
+                    }
+                }
+                UiCore.DrawStandaloneCard(sb, "АВТОЗАГРУЗКА WINDOWS (StartupApproved)", stRows, theme.Accent);
+
+                if (statusBanner.Length > 0)
+                {
+                    sb.Append(UiCore.CanvasEol());
+                    sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+                    sb.Append(UiCore.LeftMargin() + "  " + UiCore.Bold() + UiCore.Fg(statusColor) + UiCore.CH_SQ + " " + statusBanner + UiCore.Normal());
+                    sb.Append(UiCore.CanvasEol());
+                }
+
+                UiCore.FlushFrame(sb);
+
+                List<AdviceItem> tips = new List<AdviceItem>();
+                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Введи номер (3) или несколько через запятую/пробел (2, 5, 6) для переключения. 0 или Esc — возврат в меню."));
+                tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "Ключи реестра и ярлыки не удаляются — используется штатный StartupApproved (полная синхронизация с Диспетчером задач)."));
+                tips.Add(MakeTip("СИСТЕМА", ConsoleColor.Yellow, "Элементы [СИСТЕМА] (защита, аудио, GPU, тачпад) защищены дополнительным подтверждением Y/Д перед отключением."));
+                DrawAdviceBox("СОВЕТ", tips);
+
+                UiCore.WritePrompt("Номера для переключения (пример: 2, 5) | 0 или Esc — назад");
+                bool escaped;
+                string rawInput = ReadLineOrEsc(out escaped);
+                if (escaped || rawInput == null)
+                {
+                    return;
+                }
+
+                string trimmed = rawInput.Trim();
+                if (trimmed == "0")
+                {
+                    return;
+                }
+                if (trimmed.Length == 0)
+                {
+                    statusBanner = "";
+                    continue;
+                }
+
+                string[] tokens = trimmed.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                List<int> selectedIndices = new List<int>();
+                HashSet<int> seen = new HashSet<int>();
+                List<string> invalidTokens = new List<string>();
+                bool exitRequested = false;
+
+                for (int i = 0; i < tokens.Length; i++)
+                {
+                    int num;
+                    if (int.TryParse(tokens[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out num))
+                    {
+                        if (num == 0 && tokens.Length == 1)
+                        {
+                            exitRequested = true;
+                            break;
+                        }
+                        if (num >= 1 && num <= startupItems.Count)
+                        {
+                            if (seen.Add(num)) selectedIndices.Add(num);
+                        }
+                        else
+                        {
+                            invalidTokens.Add(tokens[i]);
+                        }
+                    }
+                    else
+                    {
+                        invalidTokens.Add(tokens[i]);
+                    }
+                }
+
+                if (exitRequested) return;
+
+                if (selectedIndices.Count == 0)
+                {
+                    statusBanner = "Неверный ввод. Введи номера от 1 до " + startupItems.Count + " (или 0 / Esc для выхода).";
+                    statusColor = UiCore.SEM_ERR;
+                    continue;
+                }
+
+                List<string> changedList = new List<string>();
+                List<string> skippedList = new List<string>();
+                List<string> errorList = new List<string>();
+
+                for (int i = 0; i < selectedIndices.Count; i++)
+                {
+                    StartupItem target = startupItems[selectedIndices[i] - 1];
+                    bool targetEnable = !target.IsEnabled;
+
+                    if (!targetEnable && target.IsSystem)
+                    {
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  [!] «" + target.Name + "» помечен как [СИСТЕМА] (защита или драйвер).", UiCore.SEM_WARN, true);
+                        UiCore.WriteInlinePrompt("Отключить этот системный элемент? [Y/Д — да, любая другая — отмена]: ");
+                        bool confEsc;
+                        string confRaw = ReadLineOrEsc(out confEsc);
+                        if (confEsc || !IsYesInput(confRaw))
+                        {
+                            skippedList.Add(target.Name);
+                            continue;
+                        }
+                    }
+
+                    try
+                    {
+                        SetStartupApprovedState(target, targetEnable);
+                        changedList.Add(target.Name + " " + UiCore.CH_ARROW + " " + (targetEnable ? "[ВКЛ]" : "[ВЫКЛ]"));
+                    }
+                    catch (Exception ex)
+                    {
+                        errorList.Add(target.Name + " (" + ex.Message + ")");
+                    }
+                }
+
+                List<string> summaryParts = new List<string>();
+                if (changedList.Count > 0) summaryParts.Add("Изменено: " + string.Join(", ", changedList.ToArray()));
+                if (skippedList.Count > 0) summaryParts.Add("Отменено: " + string.Join(", ", skippedList.ToArray()));
+                if (invalidTokens.Count > 0) summaryParts.Add("Не найдено: " + string.Join(", ", invalidTokens.ToArray()));
+                if (errorList.Count > 0) summaryParts.Add("Ошибки: " + string.Join("; ", errorList.ToArray()));
+
+                statusBanner = UiCore.TruncatePlain(string.Join(" | ", summaryParts.ToArray()), 70);
+                statusColor = (errorList.Count > 0) ? UiCore.SEM_ERR : ((changedList.Count > 0) ? UiCore.SEM_OK : UiCore.SEM_WARN);
+            }
+        }
+
         // ==================== [8] MSI MODE ====================
         static void MenuMsiMode()
         {
-            Console.Clear();
-            PrintHeader("ПРОВЕРКА РЕЖИМА ПРЕРЫВАНИЙ (MSI MODE)");
+            UiCore.BeginScreen("ПРОВЕРКА РЕЖИМА ПРЕРЫВАНИЙ (MSI MODE)");
 
             bool legacyCritical = false;
             int totalFound = 0;
@@ -3697,17 +4964,20 @@ namespace DerrtyOptimizer
                                 legacyCritical = true;
                             }
 
-                            Console.ForegroundColor = (msi == 1 ? ConsoleColor.Green : ConsoleColor.Yellow);
-                            Console.Write(msi == 1 ? "  [MSI ON ] " : "  [LEGACY ] ");
-                            Console.ResetColor();
-                            Console.WriteLine(string.Format("[{0}] {1}", cls, name));
+                            Rgb badgeRgb = (msi == 1 ? UiCore.SEM_OK : UiCore.SEM_WARN);
+                            string badge = (msi == 1 ? "[MSI ON ] " : "[LEGACY ] ");
+                            string line =
+                                "  " + UiCore.Bold() + UiCore.Fg(badgeRgb) + badge + UiCore.Normal() +
+                                UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("[{0,-11}] ", cls) +
+                                UiCore.Fg(UiCore.TEXT_PRIMARY) + name;
+                            UiCore.WriteLine(line, UiCore.TEXT_PRIMARY, false);
                         }
                     }
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine("  Ошибка чтения устройств: " + ex.Message);
+                UiCore.WriteLine("  Ошибка чтения устройств: " + ex.Message, UiCore.SEM_ERR, true);
             }
 
             List<AdviceItem> tips = new List<AdviceItem>();
@@ -3730,14 +5000,14 @@ namespace DerrtyOptimizer
         {
             while (true)
             {
-                Console.Clear();
-                PrintHeader("ПИТАНИЕ, РЕЖИМ БУСТА ЦП И ТЕСТ ТАЙМЕРА");
+                UiCore.BeginScreen("ПИТАНИЕ, РЕЖИМ БУСТА ЦП И ТЕСТ ТАЙМЕРА");
 
-                Console.WriteLine("  Схема питания:      " + GetActivePowerSchemeName());
-                Console.WriteLine("  От сети (AC):       " + FormatAcPowerStatus());
-                Console.WriteLine("  Буст процессора:    " + FormatBoostStatus(true));
+                UiCore.WriteLine("  Схема питания:      " + GetActivePowerSchemeName(), UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  От сети (AC):       " + FormatAcPowerStatus(), UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  Буст процессора:    " + FormatBoostStatus(true), UiCore.TEXT_PRIMARY, false);
 
-                Console.WriteLine("\n  Тест отклика планировщика Windows (30 тактов по 1 мс)...");
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Тест отклика планировщика Windows (30 тактов по 1 мс)...", UiCore.TEXT_SECONDARY, false);
                 Stopwatch sw = new Stopwatch();
                 double sum = 0, max = 0;
                 for (int i = 0; i < 30; i++)
@@ -3751,9 +5021,7 @@ namespace DerrtyOptimizer
                 }
                 double avg = sum / 30.0;
 
-                Console.ForegroundColor = Accent;
-                Console.WriteLine(string.Format("  Результат:          Среднее = {0:F2} мс  |  Максимум = {1:F2} мс", avg, max));
-                Console.ResetColor();
+                UiCore.WriteLine(string.Format("  Результат:          Среднее = {0:F2} мс  |  Максимум = {1:F2} мс", avg, max), UiCore.CurrentTheme.Accent, true);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
                 if (!IsLaptop)
@@ -3776,14 +5044,14 @@ namespace DerrtyOptimizer
                 }
                 DrawAdviceBox("СОВЕТ", tips);
 
-                Console.WriteLine("\n  Выбрать режим Turbo Boost процессора (только от сети):");
-                Console.WriteLine("    [1] Агрессивный  — максимальная частота в играх (стандарт Windows)");
-                Console.WriteLine("    [2] Умеренный    — более плавный разгон (Enabled)");
-                Console.WriteLine("    [3] Отключён     — без Turbo Boost (реально снижает перегрев 90+ C)");
-                Console.WriteLine("    [0] Назад в меню");
-                Console.ForegroundColor = Accent;
-                Console.Write("\n  Выбор > ");
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Выбрать режим Turbo Boost процессора (только от сети):", UiCore.TEXT_PRIMARY, true);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Агрессивный  — максимальная частота в играх (стандарт Windows)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Умеренный    — более плавный разгон (Enabled)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Отключён     — без Turbo Boost (реально снижает перегрев 90+ C)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    [0] Назад в меню", UiCore.TEXT_SECONDARY, false);
+
+                UiCore.WritePrompt("Выбор [0-3]");
                 string rawCh = Console.ReadLine();
                 if (rawCh == null) return;
                 string ch = rawCh.Trim();
@@ -3811,15 +5079,13 @@ namespace DerrtyOptimizer
                         {
                             throw new InvalidOperationException("Не удалось применить активную схему питания.");
                         }
-                        Console.ForegroundColor = ConsoleColor.Green;
-                        Console.WriteLine("\n  Применено: " + BoostCodeToName(target) + "!");
-                        Console.ResetColor();
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  Применено: " + BoostCodeToName(target) + "!", UiCore.SEM_OK, true);
                     }
                     catch (Exception ex)
                     {
-                        Console.ForegroundColor = ConsoleColor.Red;
-                        Console.WriteLine("\n  Ошибка применения буста: " + ex.Message);
-                        Console.ResetColor();
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  Ошибка применения буста: " + ex.Message, UiCore.SEM_ERR, true);
                     }
                     Thread.Sleep(900);
                 }
@@ -3984,8 +5250,7 @@ namespace DerrtyOptimizer
         // ==================== [10] БЭКАП И ОТКАТ ====================
         static void MenuBackupAndRollback()
         {
-            Console.Clear();
-            PrintHeader("БЭКАП, ОТКАТ И ТОЧКА ВОССТАНОВЛЕНИЯ");
+            UiCore.BeginScreen("БЭКАП, ОТКАТ И ТОЧКА ВОССТАНОВЛЕНИЯ");
 
             string secErr;
             bool secOk = ValidateExistingBackupSecurity(out secErr);
@@ -3993,15 +5258,13 @@ namespace DerrtyOptimizer
             string valErr = "";
             bool hasValid = secOk && HasValidBackup(out valErr);
 
-            Console.WriteLine("    [1] Откатить настройки оптимизатора (вернуть как было)");
-            Console.WriteLine("    [2] Создать точку восстановления Windows");
+            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Откатить настройки оптимизатора (вернуть как было)", UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Создать точку восстановления Windows", UiCore.TEXT_PRIMARY, false);
             if (canRepairAcl)
             {
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.WriteLine("    [3] Починить права доступа (ACL) папки бэкапа");
-                Console.ResetColor();
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.SEM_WARN) + " Починить права доступа (ACL) папки бэкапа", UiCore.SEM_WARN, false);
             }
-            Console.WriteLine("    [0] Назад в меню");
+            UiCore.WriteLine("    [0] Назад в меню", UiCore.TEXT_SECONDARY, false);
 
             List<AdviceItem> tips = new List<AdviceItem>();
             if (!secOk)
@@ -4025,9 +5288,7 @@ namespace DerrtyOptimizer
             tips.Add(MakeTip("ТОЧКА WINDOWS", Accent, "Нажми [2] перед установкой новых драйверов или крупных обновлений — это полная страховка всей системы."));
             DrawAdviceBox("СОВЕТ", tips);
 
-            Console.ForegroundColor = Accent;
-            Console.Write("\n  Выбор > ");
-            Console.ResetColor();
+            UiCore.WritePrompt("Выбор");
             string rawCh = Console.ReadLine();
             if (rawCh == null) return;
             string ch = rawCh.Trim();
@@ -4036,44 +5297,38 @@ namespace DerrtyOptimizer
             {
                 if (!secOk)
                 {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("\n  Откат заблокирован проверкой безопасности: " + secErr);
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Откат заблокирован проверкой безопасности: " + secErr, UiCore.SEM_ERR, true);
                 }
                 else if (!hasValid)
                 {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  Файл резервной копии не найден или повреждён" + (valErr.Length > 0 ? (" (" + valErr + ").") : "."));
-                    Console.ResetColor();
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Файл резервной копии не найден или повреждён" + (valErr.Length > 0 ? (" (" + valErr + ").") : "."), UiCore.SEM_WARN, false);
                 }
                 else
                 {
                     int restored, errors;
                     RestoreBackup(out restored, out errors);
+                    UiCore.WriteEmptyLine();
                     if (restored > 0 && errors == 0)
                     {
-                        Console.ForegroundColor = ConsoleColor.Green;
-                        Console.WriteLine(string.Format("\n  Успешно восстановлено параметров: {0}. Перезагрузи систему для полного применения.", restored));
+                        UiCore.WriteLine(string.Format("  Успешно восстановлено параметров: {0}. Перезагрузи систему для полного применения.", restored), UiCore.SEM_OK, true);
                     }
                     else if (restored > 0)
                     {
-                        Console.ForegroundColor = ConsoleColor.Yellow;
-                        Console.WriteLine(string.Format("\n  Восстановлено: {0}, ошибок: {1}. Перезагрузи систему.", restored, errors));
+                        UiCore.WriteLine(string.Format("  Восстановлено: {0}, ошибок: {1}. Перезагрузи систему.", restored, errors), UiCore.SEM_WARN, true);
                     }
                     else
                     {
-                        Console.ForegroundColor = ConsoleColor.Red;
-                        Console.WriteLine("\n  Не удалось восстановить параметры (ошибок: " + errors + ").");
+                        UiCore.WriteLine("  Не удалось восстановить параметры (ошибок: " + errors + ").", UiCore.SEM_ERR, true);
                     }
-                    Console.ResetColor();
                 }
             }
             else if (ch == "2")
             {
-                Console.WriteLine("\n  Включаю Защиту системы (если выключена) и создаю точку восстановления для " + SystemDriveRoot + "...");
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("  Это может занять 10-30 секунд...");
-                Console.ResetColor();
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Включаю Защиту системы (если выключена) и создаю точку восстановления для " + SystemDriveRoot + "...", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  Это может занять 10-30 секунд...", UiCore.TEXT_SECONDARY, false);
 
                 string safeDrive = SystemDriveRoot.Replace("'", "");
                 string psArgs = "-NoProfile -Command \"$ErrorActionPreference='Stop'; $w=$null; " +
@@ -4088,43 +5343,34 @@ namespace DerrtyOptimizer
 
                 if (rpCode == 0 && rpOut.IndexOf("RP_OK", StringComparison.Ordinal) >= 0)
                 {
-                    Console.ForegroundColor = ConsoleColor.Green;
-                    Console.WriteLine("  Точка восстановления Windows успешно создана!");
-                    Console.ResetColor();
+                    UiCore.WriteLine("  Точка восстановления Windows успешно создана!", UiCore.SEM_OK, true);
                 }
                 else if (rpCode == 2)
                 {
                     string warnText = rpOut;
                     int wi = warnText.IndexOf("WARN:", StringComparison.Ordinal);
                     if (wi >= 0) warnText = warnText.Substring(wi + 5).Trim();
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("  Точка восстановления не создана (ограничение Windows: не чаще 1 раза в 24 ч.):");
-                    if (warnText.Length > 0) Console.WriteLine("  " + warnText);
-                    Console.ResetColor();
+                    UiCore.WriteLine("  Точка восстановления не создана (ограничение Windows: не чаще 1 раза в 24 ч.):", UiCore.SEM_WARN, true);
+                    if (warnText.Length > 0) UiCore.WriteLine("  " + warnText, UiCore.SEM_WARN, false);
                 }
                 else
                 {
                     string detail = !string.IsNullOrEmpty(rpErr.Trim()) ? rpErr.Trim() : rpOut;
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("  Не удалось создать точку восстановления (код " + rpCode + ").");
-                    if (detail.Length > 0) Console.WriteLine("  " + detail);
-                    Console.ResetColor();
+                    UiCore.WriteLine("  Не удалось создать точку восстановления (код " + rpCode + ").", UiCore.SEM_ERR, true);
+                    if (detail.Length > 0) UiCore.WriteLine("  " + detail, UiCore.SEM_ERR, false);
                 }
             }
             else if (ch == "3" && canRepairAcl)
             {
                 string repErr;
+                UiCore.WriteEmptyLine();
                 if (TryRepairBackupAcl(out repErr))
                 {
-                    Console.ForegroundColor = ConsoleColor.Green;
-                    Console.WriteLine("\n  Права доступа (ACL) папки и файла бэкапа успешно исправлены!");
-                    Console.ResetColor();
+                    UiCore.WriteLine("  Права доступа (ACL) папки и файла бэкапа успешно исправлены!", UiCore.SEM_OK, true);
                 }
                 else
                 {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("\n  Не удалось починить права доступа: " + repErr);
-                    Console.ResetColor();
+                    UiCore.WriteLine("  Не удалось починить права доступа: " + repErr, UiCore.SEM_ERR, true);
                 }
             }
 
@@ -4409,7 +5655,8 @@ namespace DerrtyOptimizer
                         return false;
                     }
                 }
-                else if (metaVersion.Equals("VERSION=" + VERSION, StringComparison.OrdinalIgnoreCase))
+                else if (metaVersion.Equals("VERSION=" + APP_VERSION, StringComparison.OrdinalIgnoreCase) ||
+                         metaVersion.Equals("VERSION=0.7v", StringComparison.OrdinalIgnoreCase))
                 {
                     error = "отсутствует контрольная сумма SHA-256";
                     return false;
@@ -4438,19 +5685,16 @@ namespace DerrtyOptimizer
             string secErr;
             if (!ValidateExistingBackupSecurity(out secErr) && CanRepairBackupAcl())
             {
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.WriteLine("\n  [!] " + secErr + ".");
-                Console.WriteLine("      Владелец — Администратор/SYSTEM, права ACL можно безопасно исправить.");
-                Console.ResetColor();
-                Console.Write("  Починить права доступа (ACL) папки бэкапа сейчас? [Y/N]: ");
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  [!] " + secErr + ".", UiCore.SEM_WARN, true);
+                UiCore.WriteLine("      Владелец — Администратор/SYSTEM, права ACL можно безопасно исправить.", UiCore.SEM_WARN, false);
+                UiCore.WriteInlinePrompt("Починить права доступа (ACL) папки бэкапа сейчас? [Y/N]: ");
                 if (IsYesInput(Console.ReadLine()))
                 {
                     string repErr;
                     if (TryRepairBackupAcl(out repErr))
                     {
-                        Console.ForegroundColor = ConsoleColor.Green;
-                        Console.WriteLine("  Права доступа (ACL) исправлены.");
-                        Console.ResetColor();
+                        UiCore.WriteLine("  Права доступа (ACL) исправлены.", UiCore.SEM_OK, true);
                         return EnsureBackupExists(out error);
                     }
                     error = repErr;
@@ -4627,7 +5871,7 @@ namespace DerrtyOptimizer
 
                 string shaHex = ComputeBackupSha256(dataLines);
                 List<string> outLines = new List<string>(dataLines.Count + 2);
-                outLines.Add("META|VERSION=" + VERSION);
+                outLines.Add("META|VERSION=" + APP_VERSION);
                 for (int i = 0; i < dataLines.Count; i++) outLines.Add(dataLines[i]);
                 outLines.Add("END|COUNT=" + entryCount.ToString(CultureInfo.InvariantCulture) + "|SHA256=" + shaHex);
 
@@ -4857,7 +6101,7 @@ namespace DerrtyOptimizer
             return false;
         }
 
-        // ==================== ВИЗУАЛЬНЫЕ ХЕЛПЕРЫ (ОБЪЁМНЫЙ UI) ====================
+        // ==================== ВИЗУАЛЬНЫЕ ХЕЛПЕРЫ (TACTICAL BRUTALIST TUI) ====================
         static AdviceItem MakeTip(string tag, ConsoleColor color, string text)
         {
             return new AdviceItem { Tag = tag, TagColor = color, Text = text };
@@ -4867,66 +6111,42 @@ namespace DerrtyOptimizer
         {
             if (items == null || items.Count == 0) return;
 
-            int dashCount = BOX_INNER - 8 - title.Length;
-            if (dashCount < 1) dashCount = 1;
-
-            Console.WriteLine();
-            Console.Write("  ");
-            Console.ForegroundColor = Accent;
-            Console.Write("╔══[ ");
-            Console.ForegroundColor = ConsoleColor.White;
-            Console.Write("■ " + title);
-            Console.ForegroundColor = Accent;
-            Console.WriteLine(" ]" + new string(CH_DBLH, dashCount) + "╗");
+            UiTheme theme = UiCore.CurrentTheme;
+            List<string> rows = new List<string>();
 
             for (int i = 0; i < items.Count; i++)
             {
                 AdviceItem item = items[i];
                 string tag = item.Tag ?? "";
-                int prefixLen = 4 + tag.Length + 2;
-                int firstMax = BOX_INNER - prefixLen - 2;
-                int nextMax = BOX_INNER - 4 - 2;
+                Rgb tagRgb = UiCore.ResolveSemanticColor(item.TagColor, Accent);
+
+                int prefixLen = 4 + tag.Length + 2; // "  » TAG: "
+                int firstMax = UiCore.PANEL_INNER - prefixLen - 2;
+                int nextMax = UiCore.PANEL_INNER - 4 - 2;
 
                 List<string> lines = WrapTextTwoWidths(item.Text, firstMax, nextMax);
-
                 for (int w = 0; w < lines.Count; w++)
                 {
-                    Console.Write("  ");
-                    Console.ForegroundColor = Accent;
-                    Console.Write("║");
-
                     if (w == 0)
                     {
-                        Console.Write("  ");
-                        Console.ForegroundColor = item.TagColor;
-                        Console.Write("► " + tag + ":");
-                        Console.ForegroundColor = ConsoleColor.Gray;
-                        Console.Write(" " + lines[w]);
-                        int pad = BOX_INNER - (prefixLen + lines[w].Length);
-                        if (pad > 0) Console.Write(new string(' ', pad));
+                        string row =
+                            "  " +
+                            UiCore.Bold() + UiCore.Fg(tagRgb) + UiCore.CH_DAQ + " " + tag + ":" + UiCore.Normal() +
+                            " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + lines[w];
+                        rows.Add(row);
                     }
                     else
                     {
-                        Console.ForegroundColor = ConsoleColor.Gray;
-                        Console.Write("    " + lines[w]);
-                        int pad = BOX_INNER - (4 + lines[w].Length);
-                        if (pad > 0) Console.Write(new string(' ', pad));
+                        string row = "    " + UiCore.Fg(UiCore.TEXT_SECONDARY) + lines[w];
+                        rows.Add(row);
                     }
-
-                    Console.ForegroundColor = Accent;
-                    Console.Write("║");
-                    Console.ForegroundColor = ConsoleColor.DarkGray;
-                    Console.WriteLine("░");
                 }
             }
 
-            Console.Write("  ");
-            Console.ForegroundColor = Accent;
-            Console.Write("╚" + new string(CH_DBLH, BOX_INNER) + "╝");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.WriteLine("   " + new string(CH_SHADE, BOX_INNER + 2));
-            Console.ResetColor();
+            StringBuilder sb = new StringBuilder(2048);
+            sb.Append(UiCore.CanvasEol());
+            UiCore.DrawStandaloneCard(sb, title, rows, theme.Accent);
+            UiCore.FlushFrame(sb);
         }
 
         static List<string> WrapTextTwoWidths(string text, int firstWidth, int nextWidth)
@@ -4983,251 +6203,6 @@ namespace DerrtyOptimizer
 
             if (result.Count == 0) result.Add("");
             return result;
-        }
-
-        static void WriteBoxTop(ConsoleColor border)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = border;
-            Console.WriteLine("╔" + new string(CH_DBLH, BOX_INNER) + "╗");
-            Console.ResetColor();
-        }
-
-        static void WriteBoxSep(ConsoleColor border)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = border;
-            Console.Write("╠" + new string(CH_DBLH, BOX_INNER) + "╣");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void WriteBoxBottom(ConsoleColor border)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = border;
-            Console.Write("╚" + new string(CH_DBLH, BOX_INNER) + "╝");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.WriteLine("   " + new string(CH_SHADE, BOX_INNER + 2));
-            Console.ResetColor();
-        }
-
-        static void WriteBoxEmpty(ConsoleColor border)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = border;
-            Console.Write("║" + new string(' ', BOX_INNER) + "║");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void WriteBoxCenter(string text, ConsoleColor border, ConsoleColor textColor)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = border;
-            Console.Write("║");
-            Console.ForegroundColor = textColor;
-            Console.Write(PadCenter(text, BOX_INNER));
-            Console.ForegroundColor = border;
-            Console.Write("║");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void WriteBoxLeft(string text, ConsoleColor border, ConsoleColor textColor)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = border;
-            Console.Write("║");
-            Console.ForegroundColor = textColor;
-            Console.Write(PadFixed(text, BOX_INNER));
-            Console.ForegroundColor = border;
-            Console.Write("║");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void DrawLogoInsideBox(ConsoleColor border, ConsoleColor topBlockColor, ConsoleColor botBlockColor, ConsoleColor shadeColor)
-        {
-            for (int i = 0; i < LogoLines.Length; i++)
-            {
-                string line = PadCenter(LogoLines[i], BOX_INNER);
-                ConsoleColor fillCol = (i < 3) ? topBlockColor : botBlockColor;
-
-                Console.Write("  ");
-                Console.ForegroundColor = border;
-                Console.Write("║");
-                for (int c = 0; c < line.Length; c++)
-                {
-                    char ch = line[c];
-                    Console.ForegroundColor = (ch == CH_BLOCK) ? fillCol : shadeColor;
-                    Console.Write(ch);
-                }
-                Console.ForegroundColor = border;
-                Console.Write("║");
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("░");
-            }
-            Console.ResetColor();
-        }
-
-        static void DrawTwoCardsRow(ConsoleColor outer, string left, ConsoleColor cLeft, string right, ConsoleColor cRight)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = outer; Console.Write("║    ");
-            Console.ForegroundColor = cLeft; Console.Write(left);
-            Console.Write("    ");
-            Console.ForegroundColor = cRight; Console.Write(right);
-            Console.ForegroundColor = outer; Console.Write("    ║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void DrawTwoCardsContent(ConsoleColor outer,
-            string lb, ConsoleColor cLeft, string lt, ConsoleColor cLeftText, string rb, string sh1,
-            string lb2, ConsoleColor cRight, string rt, ConsoleColor cRightText, string rb2, string sh2)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = outer; Console.Write("║    ");
-            Console.ForegroundColor = cLeft; Console.Write(lb);
-            Console.ForegroundColor = cLeftText; Console.Write(lt);
-            Console.ForegroundColor = cLeft; Console.Write(rb);
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write(sh1);
-
-            Console.Write("    ");
-
-            Console.ForegroundColor = cRight; Console.Write(lb2);
-            Console.ForegroundColor = cRightText; Console.Write(rt);
-            Console.ForegroundColor = cRight; Console.Write(rb2);
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write(sh2);
-
-            Console.ForegroundColor = outer; Console.Write("    ║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void DrawTwoCardsBottom(ConsoleColor outer, string left, ConsoleColor cLeft, string right, ConsoleColor cRight)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = outer; Console.Write("║    ");
-            Console.ForegroundColor = cLeft; Console.Write(left);
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write("░");
-            Console.Write("    ");
-            Console.ForegroundColor = cRight; Console.Write(right);
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write("░");
-            Console.ForegroundColor = outer; Console.Write("    ║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void DrawTwoCardsShadow(ConsoleColor outer)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = outer; Console.Write("║    ");
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.Write(" " + new string(CH_SHADE, 30) + "    " + " " + new string(CH_SHADE, 30));
-            Console.ForegroundColor = outer; Console.Write("    ║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void DrawWideCardTop(ConsoleColor outer, ConsoleColor cardCol)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = outer; Console.Write("║    ");
-            Console.ForegroundColor = cardCol; Console.Write("┌" + new string(CH_LINEH, 63) + "┐ ");
-            Console.ForegroundColor = outer; Console.Write("    ║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void DrawWideCardMid(ConsoleColor outer, ConsoleColor cardCol, string text, ConsoleColor textCol)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = outer; Console.Write("║    ");
-            Console.ForegroundColor = cardCol; Console.Write("│");
-            Console.ForegroundColor = textCol; Console.Write(PadCenter(text, 63));
-            Console.ForegroundColor = cardCol; Console.Write("│");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write("░");
-            Console.ForegroundColor = outer; Console.Write("    ║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void DrawWideCardBot(ConsoleColor outer, ConsoleColor cardCol)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = outer; Console.Write("║    ");
-            Console.ForegroundColor = cardCol; Console.Write("└" + new string(CH_LINEH, 63) + "┘");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write("░");
-            Console.ForegroundColor = outer; Console.Write("    ║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void DrawWideCardShadow(ConsoleColor outer)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = outer; Console.Write("║    ");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write(" " + new string(CH_SHADE, 65));
-            Console.ForegroundColor = outer; Console.Write("    ║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void WriteSplitEmpty(ConsoleColor border)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = border; Console.Write("║");
-            Console.Write(new string(' ', COL_LEFT));
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write("│");
-            Console.Write(new string(' ', COL_RIGHT));
-            Console.ForegroundColor = border; Console.Write("║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void WriteSplitRow(ConsoleColor border, string k1, string t1, string k2, string t2)
-        {
-            Console.Write("  ");
-            Console.ForegroundColor = border; Console.Write("║");
-
-            Console.Write("  ");
-            Console.ForegroundColor = border; Console.Write(PadFixed(k1, 4));
-            Console.ForegroundColor = ConsoleColor.White; Console.Write(" " + PadFixed(t1, COL_LEFT - 7));
-
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write("│");
-
-            Console.Write("  ");
-            Console.ForegroundColor = border; Console.Write(PadFixed(k2, 4));
-            Console.ForegroundColor = ConsoleColor.White; Console.Write(" " + PadFixed(t2, COL_RIGHT - 7));
-
-            Console.ForegroundColor = border; Console.Write("║");
-            Console.ForegroundColor = ConsoleColor.DarkGray; Console.WriteLine("░");
-            Console.ResetColor();
-        }
-
-        static void PrintHeader(string title)
-        {
-            Console.WriteLine();
-            WriteBoxTop(Accent);
-            WriteBoxCenter(title, Accent, ConsoleColor.White);
-            WriteBoxBottom(Accent);
-            Console.WriteLine();
-        }
-
-        static string PadCenter(string text, int width)
-        {
-            if (text == null) text = "";
-            if (text.Length >= width) return text.Substring(0, width);
-            int left = (width - text.Length) / 2;
-            int right = width - text.Length - left;
-            return new string(' ', left) + text + new string(' ', right);
         }
 
         static string PadFixed(string text, int width)
@@ -5343,12 +6318,102 @@ namespace DerrtyOptimizer
             }
         }
 
+        static bool IsIgnoredSystemKey(ConsoleKey key)
+        {
+            switch (key)
+            {
+                case (ConsoleKey)0:
+                case ConsoleKey.LeftWindows:
+                case ConsoleKey.RightWindows:
+                case ConsoleKey.Applications:
+                case ConsoleKey.PrintScreen:
+                case ConsoleKey.Print:
+                case ConsoleKey.Sleep:
+                case ConsoleKey.Pause:
+                case ConsoleKey.Packet:
+                case ConsoleKey.NoName:
+                case ConsoleKey.VolumeMute:
+                case ConsoleKey.VolumeDown:
+                case ConsoleKey.VolumeUp:
+                case ConsoleKey.MediaNext:
+                case ConsoleKey.MediaPrevious:
+                case ConsoleKey.MediaStop:
+                case ConsoleKey.MediaPlay:
+                case ConsoleKey.BrowserBack:
+                case ConsoleKey.BrowserForward:
+                case ConsoleKey.BrowserRefresh:
+                case ConsoleKey.BrowserStop:
+                case ConsoleKey.BrowserSearch:
+                case ConsoleKey.BrowserFavorites:
+                case ConsoleKey.BrowserHome:
+                case ConsoleKey.LaunchMail:
+                case ConsoleKey.LaunchMediaSelect:
+                case ConsoleKey.LaunchApp1:
+                case ConsoleKey.LaunchApp2:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        static ConsoleKeyInfo ReadKeyFiltered()
+        {
+            while (true)
+            {
+                ConsoleKeyInfo ki = Console.ReadKey(true);
+                if (!IsIgnoredSystemKey(ki.Key))
+                    return ki;
+            }
+        }
+
+        static string ReadLineOrEsc(out bool escaped)
+        {
+            escaped = false;
+            if (Console.IsInputRedirected)
+            {
+                return Console.ReadLine();
+            }
+
+            StringBuilder buf = new StringBuilder();
+            while (true)
+            {
+                ConsoleKeyInfo ki = ReadKeyFiltered();
+                if (ki.Key == ConsoleKey.Escape)
+                {
+                    escaped = true;
+                    UiCore.WriteEmptyLine();
+                    return null;
+                }
+                if (ki.Key == ConsoleKey.Enter)
+                {
+                    UiCore.WriteEmptyLine();
+                    return buf.ToString();
+                }
+                if (ki.Key == ConsoleKey.Backspace)
+                {
+                    if (buf.Length > 0)
+                    {
+                        buf.Length = buf.Length - 1;
+                        Console.Write("\b \b");
+                    }
+                    continue;
+                }
+                if (ki.KeyChar >= 32 && buf.Length < 96)
+                {
+                    buf.Append(ki.KeyChar);
+                    Console.Write(ki.KeyChar);
+                }
+            }
+        }
+
         static void Pause()
         {
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("\n  Нажми любую клавишу для возврата...");
-            Console.ResetColor();
-            Console.ReadKey(true);
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Нажми любую клавишу для возврата...", UiCore.TEXT_SECONDARY, false);
+            if (!Console.IsInputRedirected)
+            {
+                ReadKeyFiltered();
+            }
         }
 
         static Encoding GetSystemOemEncoding()
@@ -5456,12 +6521,12 @@ namespace DerrtyOptimizer
                 {
                     if (p != null) p.WaitForExit();
                 }
+                UiCore.RestoreCanvasState();
             }
             catch (Exception ex)
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("  Ошибка запуска " + Path.GetFileName(exePath) + ": " + ex.Message);
-                Console.ResetColor();
+                UiCore.RestoreCanvasState();
+                UiCore.WriteLine("  Ошибка запуска " + Path.GetFileName(exePath) + ": " + ex.Message, UiCore.SEM_ERR, true);
             }
         }
 
