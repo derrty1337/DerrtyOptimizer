@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -48,7 +49,7 @@ namespace DerrtyOptimizer
             }
             else
             {
-                tips.Add(MakeTip("ОТКАТ", ConsoleColor.Yellow, "Резервная копия ещё не создана — она появится автоматически при первом применении настроек в [1] или [9]."));
+                tips.Add(MakeTip("ОТКАТ", ConsoleColor.Yellow, "Резервная копия ещё не создана — она появится автоматически при первом применении настроек в [1], [8] или [9]."));
             }
             tips.Add(MakeTip("ТОЧКА WINDOWS", Accent, "Нажми [2] перед установкой новых драйверов или крупных обновлений — это полная страховка всей системы."));
             DrawAdviceBox("СОВЕТ", tips);
@@ -72,8 +73,8 @@ namespace DerrtyOptimizer
                 }
                 else
                 {
-                    int restored, errors;
-                    RestoreBackup(out restored, out errors);
+                    int restored, errors, msiMissing;
+                    RestoreBackup(out restored, out errors, out msiMissing);
                     UiCore.WriteEmptyLine();
                     if (restored > 0 && errors == 0)
                     {
@@ -86,6 +87,10 @@ namespace DerrtyOptimizer
                     else
                     {
                         UiCore.WriteLine("  Не удалось восстановить параметры (ошибок: " + errors + ").", UiCore.SEM_ERR, true);
+                    }
+                    if (msiMissing > 0)
+                    {
+                        UiCore.WriteLine("  Пропущено PCI-устройств из бэкапа MSI (нет в системе): " + msiMissing + ".", UiCore.TEXT_SECONDARY, false);
                     }
                 }
             }
@@ -377,7 +382,7 @@ namespace DerrtyOptimizer
                     {
                         hashLines.Add(l);
                     }
-                    else if (l.StartsWith("REG|") || l.StartsWith("PWR|"))
+                    else if (l.StartsWith("REG|") || l.StartsWith("PWR|") || l.StartsWith("MSI|"))
                     {
                         entries++;
                         hashLines.Add(l);
@@ -421,6 +426,7 @@ namespace DerrtyOptimizer
                     }
                 }
                 else if (metaVersion.Equals("VERSION=" + APP_VERSION, StringComparison.OrdinalIgnoreCase) ||
+                         metaVersion.Equals("VERSION=0.8v", StringComparison.OrdinalIgnoreCase) ||
                          metaVersion.Equals("VERSION=0.7v", StringComparison.OrdinalIgnoreCase))
                 {
                     error = "отсутствует контрольная сумма SHA-256";
@@ -445,7 +451,12 @@ namespace DerrtyOptimizer
 
         static bool EnsureBackupWithAclPrompt(out string error)
         {
-            if (EnsureBackupExists(out error)) return true;
+            return EnsureBackupWithAclPromptEx(null, out error);
+        }
+
+        static bool EnsureBackupWithAclPromptEx(string pendingMsiLine, out string error)
+        {
+            if (EnsureBackupExistsEx(pendingMsiLine, out error)) return true;
 
             string secErr;
             if (!ValidateExistingBackupSecurity(out secErr) && CanRepairBackupAcl())
@@ -460,7 +471,7 @@ namespace DerrtyOptimizer
                     if (TryRepairBackupAcl(out repErr))
                     {
                         UiCore.WriteLine("  Права доступа (ACL) исправлены.", UiCore.SEM_OK, true);
-                        return EnsureBackupExists(out error);
+                        return EnsureBackupExistsEx(pendingMsiLine, out error);
                     }
                     error = repErr;
                 }
@@ -469,6 +480,11 @@ namespace DerrtyOptimizer
         }
 
         static bool EnsureBackupExists(out string error)
+        {
+            return EnsureBackupExistsEx(null, out error);
+        }
+
+        static bool EnsureBackupExistsEx(string pendingMsiLine, out string error)
         {
             if (!EnsureBackupDirReady(out error)) return false;
 
@@ -480,13 +496,53 @@ namespace DerrtyOptimizer
                 {
                     return false;
                 }
-                return SaveOrMergeBackup(existingLines, hasSha256, out error);
+                return SaveOrMergeBackup(existingLines, hasSha256, pendingMsiLine, out error);
             }
 
-            return SaveOrMergeBackup(null, false, out error);
+            return SaveOrMergeBackup(null, false, pendingMsiLine, out error);
         }
 
-        static bool SaveOrMergeBackup(string[] existingLines, bool hadSha256, out string error)
+        static bool EnsureMsiBackup(MsiDevice d, out string error)
+        {
+            error = "";
+            if (d == null || !IsValidMsiInstanceId(d.InstanceId))
+            {
+                error = "некорректный идентификатор устройства";
+                return false;
+            }
+            if (MsiBackupDone.Contains(d.InstanceId)) return true;
+
+            RefreshMsiState(d);
+
+            string msiStr;
+            if (d.MsiValue == -1) msiStr = "ABSENT";
+            else if (d.MsiValue == 0 || d.MsiValue == 1) msiStr = d.MsiValue.ToString(CultureInfo.InvariantCulture);
+            else
+            {
+                error = "нестандартное исходное значение MSISupported";
+                return false;
+            }
+
+            string prioStr;
+            if (d.Priority == -1) prioStr = "ABSENT";
+            else if (d.Priority >= 0 && d.Priority <= 3) prioStr = d.Priority.ToString(CultureInfo.InvariantCulture);
+            else
+            {
+                error = "нестандартное исходное значение DevicePriority";
+                return false;
+            }
+
+            string line = "MSI|" + d.InstanceId + "|" + msiStr + "|" + prioStr;
+            if (!EnsureBackupWithAclPromptEx(line, out error))
+            {
+                return false;
+            }
+
+            MsiBackupDone.Add(d.InstanceId);
+            return true;
+        }
+
+        static bool SaveOrMergeBackup(string[] existingLines, bool hadSha256, string pendingMsiLine, out string error)
         {
             error = "";
             string tmpPath = null;
@@ -497,6 +553,7 @@ namespace DerrtyOptimizer
                 List<string> dataLines = new List<string>();
                 HashSet<string> existingPwrKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 HashSet<string> existingRegKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> existingMsiKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 bool modified = (existingLines == null) || !hadSha256;
                 int entryCount = 0;
 
@@ -572,6 +629,14 @@ namespace DerrtyOptimizer
                                 entryCount++;
                             }
                         }
+                        else if (parts[0] == "MSI" && parts.Length == 4 && IsValidMsiInstanceId(parts[1]))
+                        {
+                            if (existingMsiKeys.Add(parts[1]))
+                            {
+                                dataLines.Add(l);
+                                entryCount++;
+                            }
+                        }
                     }
                 }
 
@@ -629,6 +694,20 @@ namespace DerrtyOptimizer
                     modified = true;
                 }
 
+                if (!string.IsNullOrEmpty(pendingMsiLine))
+                {
+                    string[] pParts = pendingMsiLine.Split('|');
+                    if (pParts.Length == 4 && pParts[0] == "MSI" && IsValidMsiInstanceId(pParts[1]))
+                    {
+                        if (existingMsiKeys.Add(pParts[1]))
+                        {
+                            dataLines.Add(pendingMsiLine);
+                            entryCount++;
+                            modified = true;
+                        }
+                    }
+                }
+
                 if (!modified)
                 {
                     return true;
@@ -674,10 +753,11 @@ namespace DerrtyOptimizer
             }
         }
 
-        static void RestoreBackup(out int restored, out int errors)
+        static void RestoreBackup(out int restored, out int errors, out int msiMissing)
         {
             restored = 0;
             errors = 0;
+            msiMissing = 0;
             Guid legacyScheme = Guid.Empty;
             bool hasLegacyScheme = false;
             bool anyPowerRestored = false;
@@ -817,6 +897,17 @@ namespace DerrtyOptimizer
                             errors++;
                         }
                     }
+                    else if (parts[0] == "MSI" && parts.Length == 4)
+                    {
+                        if (!IsValidMsiInstanceId(parts[1]))
+                        {
+                            errors++;
+                        }
+                        else
+                        {
+                            RestoreMsiEntry(parts[1], parts[2], parts[3], ref restored, ref errors, ref msiMissing);
+                        }
+                    }
                     else
                     {
                         errors++;
@@ -840,6 +931,107 @@ namespace DerrtyOptimizer
                 }
             }
             NotifyThemeChanged();
+        }
+
+        static void RestoreMsiEntry(string id, string origMsi, string origPrio, ref int restored, ref int errors, ref int msiMissing)
+        {
+            if (!RegKeyExists(RegistryHive.LocalMachine, MsiDevKey(id)))
+            {
+                msiMissing++;
+                return;
+            }
+
+            try
+            {
+                if (origMsi == "ABSENT" || origMsi == "0" || origMsi == "1")
+                {
+                    if (RegKeyExists(RegistryHive.LocalMachine, MsiPropsKey(id)))
+                    {
+                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                        using (RegistryKey k = root.OpenSubKey(MsiPropsKey(id), true))
+                        {
+                            if (k != null)
+                            {
+                                if (origMsi == "ABSENT")
+                                {
+                                    k.DeleteValue("MSISupported", false);
+                                }
+                                else
+                                {
+                                    int mv = (origMsi == "1") ? 1 : 0;
+                                    k.SetValue("MSISupported", mv, RegistryValueKind.DWord);
+                                }
+                                restored++;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    errors++;
+                }
+            }
+            catch
+            {
+                errors++;
+            }
+
+            try
+            {
+                if (origPrio == "ABSENT")
+                {
+                    if (RegKeyExists(RegistryHive.LocalMachine, MsiAffinityKey(id)))
+                    {
+                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                        using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
+                        {
+                            if (k != null)
+                            {
+                                k.DeleteValue("DevicePriority", false);
+                                restored++;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    int pv;
+                    if (int.TryParse(origPrio, NumberStyles.Integer, CultureInfo.InvariantCulture, out pv) && pv >= 0 && pv <= 3)
+                    {
+                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                        using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                        {
+                            if (dp != null)
+                            {
+                                using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
+                                {
+                                    if (aff != null)
+                                    {
+                                        aff.SetValue("DevicePriority", pv, RegistryValueKind.DWord);
+                                        restored++;
+                                    }
+                                    else
+                                    {
+                                        errors++;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                errors++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        errors++;
+                    }
+                }
+            }
+            catch
+            {
+                errors++;
+            }
         }
 
         static bool IsAllowedPowerSpec(Guid sub, Guid set)

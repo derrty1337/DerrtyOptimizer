@@ -300,11 +300,23 @@ namespace DerrtyOptimizer
 
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  Здоровье и датчики SMART:", UiCore.CurrentTheme.Accent, true);
-            string smartOut = TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,HealthStatus | Format-Table -AutoSize | Out-String -Width 220; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize | Out-String -Width 220\""));
-            string[] smartLines = smartOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
-            for (int i = 0; i < smartLines.Length; i++)
+            UiCore.WriteLine("  ID  Модель                     Тип         Здоровье  Темп. Износ   Часы Ошибки R/W", UiCore.TEXT_SECONDARY, false);
+            string smartOut = TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Sort-Object DeviceId | ForEach-Object { $r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; $n = [string]$_.FriendlyName; if ($n.Length -gt 26) { $n = $n.Substring(0,23) + '...' }; '{0,-3} {1,-26} {2,-11} {3,-9} {4,5} {5,5} {6,7} {7}/{8}' -f $_.DeviceId, $n, $_.MediaType, $_.HealthStatus, $r.Temperature, $r.Wear, $r.PowerOnHours, $r.ReadErrorsUncorrected, $r.WriteErrorsUncorrected }\""));
+            int printedSmart = 0;
+            if (!string.IsNullOrEmpty(smartOut))
             {
-                UiCore.WriteLine("  " + smartLines[i], UiCore.TEXT_PRIMARY, false);
+                string[] smartLines = smartOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
+                for (int i = 0; i < smartLines.Length; i++)
+                {
+                    string sl = smartLines[i].TrimEnd();
+                    if (sl.Length == 0) continue;
+                    UiCore.WriteLine("  " + UiCore.TruncatePlain(sl, 80), UiCore.TEXT_PRIMARY, false);
+                    printedSmart++;
+                }
+            }
+            if (printedSmart == 0)
+            {
+                UiCore.WriteLine("  SMART-данные недоступны", UiCore.TEXT_SECONDARY, false);
             }
 
             List<AdviceItem> tips = new List<AdviceItem>();
@@ -340,7 +352,7 @@ namespace DerrtyOptimizer
                 int maxHz = 0;
                 double uptimeDays = 0;
 
-                UiCore.WriteLine("  Система:      " + GetWindowsFullLabel(), UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine(UiCore.TruncatePlain("  Система:      " + GetWindowsFullLabel(), 80), UiCore.TEXT_PRIMARY, false);
 
                 try
                 {
@@ -351,7 +363,7 @@ namespace DerrtyOptimizer
                         {
                             using (mo)
                             {
-                                UiCore.WriteLine(string.Format("  Процессор:    {0} ({1}C/{2}T, база {3} MHz)", (mo["Name"] ?? "").ToString().Trim(), mo["NumberOfCores"], mo["NumberOfLogicalProcessors"], mo["MaxClockSpeed"]), UiCore.TEXT_PRIMARY, false);
+                                UiCore.WriteLine(UiCore.TruncatePlain(string.Format("  Процессор:    {0} ({1}C/{2}T, база {3} MHz)", (mo["Name"] ?? "").ToString().Trim(), mo["NumberOfCores"], mo["NumberOfLogicalProcessors"], mo["MaxClockSpeed"]), 80), UiCore.TEXT_PRIMARY, false);
                             }
                         }
                     }
@@ -365,7 +377,7 @@ namespace DerrtyOptimizer
                     {
                         foreach (ManagementObject mo in col)
                         {
-                            using (mo) { UiCore.WriteLine(string.Format("  Плата:        {0} {1}", mo["Manufacturer"], mo["Product"]), UiCore.TEXT_PRIMARY, false); }
+                            using (mo) { UiCore.WriteLine(UiCore.TruncatePlain(string.Format("  Плата:        {0} {1}", mo["Manufacturer"], mo["Product"]), 80), UiCore.TEXT_PRIMARY, false); }
                         }
                     }
                 }
@@ -385,8 +397,8 @@ namespace DerrtyOptimizer
                                 int hz = mo["CurrentRefreshRate"] != null ? Convert.ToInt32(mo["CurrentRefreshRate"]) : 0;
                                 if (hz > maxHz) maxHz = hz;
                                 string modeTxt = (w > 0 && h > 0 && hz > 0) ? string.Format("{0}x{1} @ {2} Hz", w, h, hz) : "Экран не подключён";
-                                UiCore.WriteLine(string.Format("  Видеокарта:   {0}", mo["Name"]), UiCore.TEXT_PRIMARY, false);
-                                UiCore.WriteLine(string.Format("  Драйвер GPU:  {0} | Режим: {1}", mo["DriverVersion"], modeTxt), UiCore.TEXT_SECONDARY, false);
+                                UiCore.WriteLine(UiCore.TruncatePlain(string.Format("  Видеокарта:   {0}", mo["Name"]), 80), UiCore.TEXT_PRIMARY, false);
+                                UiCore.WriteLine(UiCore.TruncatePlain(string.Format("  Драйвер GPU:  {0} | Режим: {1}", mo["DriverVersion"], modeTxt), 80), UiCore.TEXT_SECONDARY, false);
                             }
                         }
                     }

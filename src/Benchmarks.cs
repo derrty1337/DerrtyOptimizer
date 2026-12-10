@@ -1221,8 +1221,8 @@ namespace DerrtyOptimizer
                 string screenTxt = (g.Width > 0 && g.Height > 0 && g.RefreshRate > 0)
                     ? string.Format("{0}x{1} @ {2} Гц", g.Width, g.Height, g.RefreshRate)
                     : "Экран не подключён";
-                UiCore.WriteLine("  Адаптер:      " + g.Name, UiCore.TEXT_PRIMARY, true);
-                UiCore.WriteLine(string.Format("  Драйвер:      {0}  |  Экран: {1}", g.DriverVersion, screenTxt), UiCore.TEXT_SECONDARY, false);
+                UiCore.WriteLine(UiCore.TruncatePlain("  Адаптер:      " + g.Name, 80), UiCore.TEXT_PRIMARY, true);
+                UiCore.WriteLine(UiCore.TruncatePlain(string.Format("  Драйвер:      {0}  |  Экран: {1}", g.DriverVersion, screenTxt), 80), UiCore.TEXT_SECONDARY, false);
             }
 
             string nvSmi = FindNvidiaSmi();

@@ -64,7 +64,7 @@ namespace DerrtyOptimizer
 
     partial class Program
     {
-        public const string APP_VERSION = "0.8v";
+        public const string APP_VERSION = "0.9v";
 
         const char CH_BLOCK = '\u2588';
         const char CH_TRACK = '\u2500';

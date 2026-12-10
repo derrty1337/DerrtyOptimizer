@@ -6,6 +6,7 @@ using System.IO;
 using System.Management;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32;
@@ -37,6 +38,21 @@ namespace DerrtyOptimizer
         public string ApprovedValueName;
         public bool IsEnabled;
         public bool IsSystem;
+    }
+
+    class MsiDevice
+    {
+        public int Index;
+        public string InstanceId;
+        public string Name;
+        public string PnpClass;
+        public string Service;
+        public string Category;
+        public int CategoryOrder;
+        public bool MsiBranchExists;
+        public int MsiValue;
+        public int Priority;
+        public bool IsCritical;
     }
 
     partial class Program
@@ -1010,7 +1026,7 @@ namespace DerrtyOptimizer
                         StartupItem it = startupItems[i];
                         string idxStr = string.Format("[{0,2}]", it.Index);
                         string stStr = it.IsEnabled ? "[ВКЛ ]" : "[ВЫКЛ]";
-                        Rgb stRgb = it.IsEnabled ? UiCore.SEM_OK : UiCore.SEM_ERR;
+                        Rgb stRgb = it.IsEnabled ? UiCore.SEM_OK : UiCore.TEXT_SECONDARY;
                         Rgb nameRgb = it.IsEnabled ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
 
                         string sysTag = it.IsSystem
@@ -1150,16 +1166,79 @@ namespace DerrtyOptimizer
         }
 
         // ==================== [8] MSI MODE ====================
-        static void MenuMsiMode()
-        {
-            UiCore.BeginScreen("ПРОВЕРКА РЕЖИМА ПРЕРЫВАНИЙ (MSI MODE)");
+        const string REG_ENUM = @"SYSTEM\CurrentControlSet\Enum\";
 
-            bool legacyCritical = false;
-            int totalFound = 0;
+        static readonly HashSet<string> MsiBackupDone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static string MsiDevKey(string id)
+        {
+            return REG_ENUM + id;
+        }
+
+        static string MsiDevParamsKey(string id)
+        {
+            return REG_ENUM + id + @"\Device Parameters";
+        }
+
+        static string MsiPropsKey(string id)
+        {
+            return REG_ENUM + id + @"\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
+        }
+
+        static string MsiAffinityKey(string id)
+        {
+            return REG_ENUM + id + @"\Device Parameters\Interrupt Management\Affinity Policy";
+        }
+
+        static bool IsValidMsiInstanceId(string id)
+        {
+            if (string.IsNullOrEmpty(id) || id.Length > 200) return false;
+            if (!id.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase)) return false;
+            if (id.IndexOf('|') >= 0) return false;
+            if (id.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
+            if (id.IndexOf(@"\\", StringComparison.Ordinal) >= 0) return false;
+            if (id.EndsWith(@"\", StringComparison.Ordinal)) return false;
+
+            for (int i = 0; i < id.Length; i++)
+            {
+                char c = id[i];
+                if (!(char.IsLetterOrDigit(c) || c == '\\' || c == '&' || c == '_' || c == '-' || c == '.' || c == '#' || c == '{' || c == '}'))
+                    return false;
+            }
+            return true;
+        }
+
+        static void RefreshMsiState(MsiDevice d)
+        {
+            d.MsiBranchExists = RegKeyExists(RegistryHive.LocalMachine, MsiPropsKey(d.InstanceId));
+            d.MsiValue = GetRegInt(RegistryHive.LocalMachine, MsiPropsKey(d.InstanceId), "MSISupported", -1);
+            d.Priority = GetRegInt(RegistryHive.LocalMachine, MsiAffinityKey(d.InstanceId), "DevicePriority", -1);
+        }
+
+        static string MsiStatusText(MsiDevice d)
+        {
+            if (!d.MsiBranchExists) return "[НЕТ ПОДД.]";
+            return (d.MsiValue == 1) ? "[ВКЛ]" : "[ВЫКЛ]";
+        }
+
+        static string PriorityText(int p)
+        {
+            if (p <= 0) return "По умолч.";
+            if (p == 1) return "Низкий";
+            if (p == 2) return "Обычный";
+            if (p == 3) return "Высокий";
+            return "Код " + p.ToString(CultureInfo.InvariantCulture);
+        }
+
+        static List<MsiDevice> LoadMsiDevices(out string error)
+        {
+            error = "";
+            List<MsiDevice> list = new List<MsiDevice>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             try
             {
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT Name, PNPClass, PNPDeviceID FROM Win32_PnPEntity WHERE Status='OK'"))
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT Name, PNPClass, PNPDeviceID, Service FROM Win32_PnPEntity WHERE Status='OK'"))
                 using (ManagementObjectCollection col = s.Get())
                 {
                     foreach (ManagementObject mo in col)
@@ -1169,48 +1248,511 @@ namespace DerrtyOptimizer
                             string id = mo["PNPDeviceID"] as string ?? "";
                             string cls = mo["PNPClass"] as string ?? "";
                             string name = mo["Name"] as string ?? "";
+                            string svc = mo["Service"] as string ?? "";
 
-                            if (!id.StartsWith("PCI\\VEN_", StringComparison.OrdinalIgnoreCase)) continue;
-                            if (cls != "Display" && cls != "Net" && cls != "HDC" && cls != "SCSIAdapter" && cls != "USB" && cls != "MEDIA") continue;
+                            if (!id.StartsWith(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!IsValidMsiInstanceId(id)) continue;
+                            if (!seen.Add(id)) continue;
 
-                            totalFound++;
-                            string regPath = @"SYSTEM\CurrentControlSet\Enum\" + id + @"\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
-                            int msi = GetRegInt(RegistryHive.LocalMachine, regPath, "MSISupported", -1);
-
-                            if (msi != 1 && (cls == "Display" || cls == "Net" || cls == "USB"))
+                            if (svc.Length == 0)
                             {
-                                legacyCritical = true;
+                                svc = GetRegStr(RegistryHive.LocalMachine, MsiDevKey(id), "Service", "");
                             }
 
-                            Rgb badgeRgb = (msi == 1 ? UiCore.SEM_OK : UiCore.SEM_WARN);
-                            string badge = (msi == 1 ? "[MSI ON ] " : "[LEGACY ] ");
-                            string line =
-                                "  " + UiCore.Bold() + UiCore.Fg(badgeRgb) + badge + UiCore.Normal() +
-                                UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("[{0,-11}] ", cls) +
-                                UiCore.Fg(UiCore.TEXT_PRIMARY) + name;
-                            UiCore.WriteLine(line, UiCore.TEXT_PRIMARY, false);
+                            string cat = null;
+                            int catOrder = 99;
+
+                            if (cls.Equals("Display", StringComparison.OrdinalIgnoreCase))
+                            {
+                                cat = "GPU";
+                                catOrder = 0;
+                            }
+                            else if (cls.Equals("Net", StringComparison.OrdinalIgnoreCase))
+                            {
+                                cat = "Сеть";
+                                catOrder = 1;
+                            }
+                            else if (cls.Equals("USB", StringComparison.OrdinalIgnoreCase))
+                            {
+                                cat = "USB";
+                                catOrder = 2;
+                            }
+                            else if (cls.Equals("HDC", StringComparison.OrdinalIgnoreCase) ||
+                                     cls.Equals("SCSIAdapter", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (svc.Equals("stornvme", StringComparison.OrdinalIgnoreCase) ||
+                                    name.IndexOf("NVM", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    cat = "NVMe";
+                                    catOrder = 3;
+                                }
+                                else if (svc.Equals("storahci", StringComparison.OrdinalIgnoreCase) ||
+                                         svc.StartsWith("iaStor", StringComparison.OrdinalIgnoreCase) ||
+                                         name.IndexOf("AHCI", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                         name.IndexOf("SATA", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    cat = "SATA";
+                                    catOrder = 4;
+                                }
+                                else
+                                {
+                                    cat = "Хранил.";
+                                    catOrder = 5;
+                                }
+                            }
+                            else if (cls.Equals("MEDIA", StringComparison.OrdinalIgnoreCase) ||
+                                     (cls.Equals("System", StringComparison.OrdinalIgnoreCase) &&
+                                      svc.Equals("HDAudBus", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                cat = "Аудио";
+                                catOrder = 6;
+                            }
+
+                            if (cat == null) continue;
+
+                            bool isCritical =
+                                cls.Equals("HDC", StringComparison.OrdinalIgnoreCase) ||
+                                cls.Equals("SCSIAdapter", StringComparison.OrdinalIgnoreCase) ||
+                                svc.Equals("USBXHCI", StringComparison.OrdinalIgnoreCase) ||
+                                name.IndexOf("xHCI", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                name.IndexOf("eXtensible Host", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                            MsiDevice dev = new MsiDevice();
+                            dev.InstanceId = id;
+                            dev.Name = (name.Length > 0) ? name : id;
+                            dev.PnpClass = cls;
+                            dev.Service = svc;
+                            dev.Category = cat;
+                            dev.CategoryOrder = catOrder;
+                            dev.IsCritical = isCritical;
+                            RefreshMsiState(dev);
+                            list.Add(dev);
                         }
                     }
                 }
             }
             catch (Exception ex)
             {
-                UiCore.WriteLine("  Ошибка чтения устройств: " + ex.Message, UiCore.SEM_ERR, true);
+                error = ex.Message;
             }
 
-            List<AdviceItem> tips = new List<AdviceItem>();
-            if (totalFound > 0 && !legacyCritical)
+            list.Sort(delegate(MsiDevice a, MsiDevice b)
             {
-                tips.Add(MakeTip("СТАТУС", ConsoleColor.Green, "Видеокарта, сеть и USB уже работают в быстром режиме [MSI ON] — всё идеально, менять ничего не нужно."));
+                int cmp = a.CategoryOrder.CompareTo(b.CategoryOrder);
+                if (cmp != 0) return cmp;
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            });
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                list[i].Index = i + 1;
+            }
+
+            return list;
+        }
+
+        static int WriteMsiSupported(string id, int val, out string err)
+        {
+            err = "";
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey k = root.OpenSubKey(MsiPropsKey(id), true))
+                {
+                    if (k == null) return 3;
+                    k.SetValue("MSISupported", val, RegistryValueKind.DWord);
+                    return 0;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return 1;
+            }
+            catch (SecurityException)
+            {
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+                return 2;
+            }
+        }
+
+        static int WriteMsiPriority(string id, int prio, out string err)
+        {
+            err = "";
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                {
+                    if (prio == 0)
+                    {
+                        using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
+                        {
+                            if (k != null) k.DeleteValue("DevicePriority", false);
+                            return 0;
+                        }
+                    }
+
+                    using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                    {
+                        if (dp == null) return 3;
+                        using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
+                        {
+                            if (aff == null)
+                            {
+                                err = "не удалось открыть Affinity Policy";
+                                return 2;
+                            }
+                            aff.SetValue("DevicePriority", prio, RegistryValueKind.DWord);
+                            return 0;
+                        }
+                    }
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return 1;
+            }
+            catch (SecurityException)
+            {
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+                return 2;
+            }
+        }
+
+        static void AddMsiResult(List<string> resultRows, Rgb color, string plainText)
+        {
+            resultRows.Add("  " + UiCore.Fg(color) + UiCore.TruncatePlain(plainText, 78));
+        }
+
+        static void HandleMsiToggle(MsiDevice d, List<string> resultRows, ref bool rebootNote)
+        {
+            RefreshMsiState(d);
+
+            if (!d.MsiBranchExists)
+            {
+                AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
+                    "[НЕТ ПОДД.] " + d.Name + ": контроллер/драйвер не поддерживает MSI — включение запрещено");
+                return;
+            }
+
+            int target = (d.MsiValue == 1) ? 0 : 1;
+
+            if (target == 0 && d.IsCritical)
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  [!] РИСК: «" + UiCore.TruncatePlain(d.Name, 50) + "» — контроллер хранения / USB xHCI.", UiCore.SEM_ERR, true);
+                UiCore.WriteLine("      Отключение MSI может вызвать отвал диска/USB или незагружаемую Windows.", UiCore.SEM_ERR, true);
+                UiCore.WriteInlinePrompt("Всё равно отключить MSI? [Y/Д — да, любая другая — отмена]: ");
+                bool confEsc;
+                string confRaw = ReadLineOrEsc(out confEsc);
+                if (confEsc || !IsYesInput(confRaw))
+                {
+                    AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
+                    return;
+                }
+            }
+
+            string bErr;
+            if (!EnsureMsiBackup(d, out bErr))
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[БЭКАП] " + d.Name + ": " + bErr + " — изменение отменено");
+                return;
+            }
+
+            string wErr;
+            int rc = WriteMsiSupported(d.InstanceId, target, out wErr);
+            if (rc == 0)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_OK,
+                    d.Name + " " + UiCore.CH_ARROW + " " + (target == 1 ? "[ВКЛ]" : "[ВЫКЛ]"));
+                rebootNote = true;
+            }
+            else if (rc == 1)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_WARN,
+                    "[НЕТ ПРАВ] " + d.Name + ": ветка защищена (SYSTEM), изменение невозможно");
+            }
+            else if (rc == 3)
+            {
+                AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
+                    "[НЕТ ПОДД.] " + d.Name + ": контроллер/драйвер не поддерживает MSI");
             }
             else
             {
-                tips.Add(MakeTip("ЧТО УЛУЧШИТЬ", ConsoleColor.Yellow, "Есть важные устройства (GPU/Сеть/USB) в старом режиме [LEGACY]. Их можно перевести в MSI через MSI Utility v3."));
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] " + d.Name + ": " + wErr);
             }
-            tips.Add(MakeTip("ВАЖНО", Accent, "Звуковые карты (MEDIA) и старые SATA-контроллеры в режиме [LEGACY] без явных проблем лучше не трогать."));
-            DrawAdviceBox("СОВЕТ", tips);
+        }
 
-            Pause();
+        static void HandleMsiPriority(MsiDevice d, List<string> resultRows, ref bool rebootNote)
+        {
+            RefreshMsiState(d);
+
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Приоритет прерываний: «" + UiCore.TruncatePlain(d.Name, 44) + "» (сейчас: " + PriorityText(d.Priority) + ")",
+                UiCore.CurrentTheme.Accent, true);
+            UiCore.WriteLine("    [0] По умолчанию   [1] Низкий   [2] Обычный   [3] Высокий", UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteInlinePrompt("Выбор [0-3], Esc — отмена: ");
+
+            bool pEsc;
+            string pRaw = ReadLineOrEsc(out pEsc);
+            if (pEsc || pRaw == null)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
+                return;
+            }
+
+            string pTrim = pRaw.Trim();
+            int newPrio;
+            if (pTrim.Length == 0 ||
+                !int.TryParse(pTrim, NumberStyles.Integer, CultureInfo.InvariantCulture, out newPrio) ||
+                newPrio < 0 || newPrio > 3)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
+                return;
+            }
+
+            bool same = (newPrio == 0 && d.Priority <= 0) || (newPrio > 0 && d.Priority == newPrio);
+            if (same)
+            {
+                AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
+                    d.Name + ": приоритет «" + PriorityText(newPrio) + "» — без изменений");
+                return;
+            }
+
+            string bErr;
+            if (!EnsureMsiBackup(d, out bErr))
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[БЭКАП] " + d.Name + ": " + bErr + " — изменение отменено");
+                return;
+            }
+
+            string wErr;
+            int rc = WriteMsiPriority(d.InstanceId, newPrio, out wErr);
+            if (rc == 0)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_OK,
+                    d.Name + " " + UiCore.CH_ARROW + " приоритет: " + PriorityText(newPrio));
+                rebootNote = true;
+            }
+            else if (rc == 1)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_WARN,
+                    "[НЕТ ПРАВ] " + d.Name + ": ветка защищена (SYSTEM), изменение невозможно");
+            }
+            else if (rc == 3)
+            {
+                AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
+                    "[НЕТ ПОДД.] " + d.Name + ": ветка Device Parameters отсутствует");
+            }
+            else
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] " + d.Name + ": " + wErr);
+            }
+        }
+
+        static void MenuMsiMode()
+        {
+            List<string> resultRows = new List<string>();
+            bool rebootNote = false;
+
+            while (true)
+            {
+                string loadErr;
+                List<MsiDevice> devices = LoadMsiDevices(out loadErr);
+
+                UiTheme theme = UiCore.CurrentTheme;
+                StringBuilder sb = new StringBuilder(6144);
+                UiCore.BeginFrame(sb, 3, false);
+
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                string hdrInner = "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "РЕЖИМ ПРЕРЫВАНИЙ PCI (MSI MODE) И ПРИОРИТЕТ" + UiCore.Normal();
+                UiCore.AppendPanelRow(sb, theme, hdrInner);
+                UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад в меню", theme.Name);
+                sb.Append(UiCore.CanvasEol());
+
+                List<string> rows = new List<string>();
+                if (loadErr.Length > 0)
+                {
+                    rows.Add("  " + UiCore.Fg(UiCore.SEM_ERR) + UiCore.TruncatePlain("Ошибка чтения PCI-устройств: " + loadErr, 78));
+                }
+
+                if (devices.Count == 0)
+                {
+                    rows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Подходящих PCI-устройств (GPU, Сеть, USB, Хранилище, Аудио) не найдено.");
+                }
+                else
+                {
+                    rows.Add(
+                        " " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                        PadFixed("#", 4) + " " +
+                        PadFixed("Тип", 7) + " " +
+                        PadFixed("Устройство", 40) + " " +
+                        PadFixed("MSI", 11) + "  " +
+                        "Приоритет");
+
+                    for (int i = 0; i < devices.Count; i++)
+                    {
+                        MsiDevice d = devices[i];
+                        string idxStr = string.Format("[{0,2}]", d.Index);
+                        string status = MsiStatusText(d);
+                        string prioText = PriorityText(d.Priority);
+
+                        Rgb catRgb = d.IsCritical ? UiCore.SEM_WARN : UiCore.TEXT_SECONDARY;
+                        Rgb nameRgb = d.MsiBranchExists ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
+                        bool msiOn = d.MsiBranchExists && d.MsiValue == 1;
+                        string statusCell = msiOn
+                            ? (UiCore.Bold() + UiCore.Fg(UiCore.SEM_OK) + PadFixed(status, 11) + UiCore.Normal())
+                            : (UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(status, 11));
+                        Rgb prioRgb = (d.Priority <= 0) ? UiCore.TEXT_SECONDARY : UiCore.TEXT_PRIMARY;
+
+                        string row =
+                            " " + UiCore.Bold() + UiCore.Fg(theme.Accent) + idxStr + UiCore.Normal() +
+                            " " + UiCore.Fg(catRgb) + PadFixed(d.Category, 7) +
+                            " " + UiCore.Fg(nameRgb) + PadFixed(UiCore.TruncatePlain(d.Name, 40), 40) +
+                            " " + statusCell +
+                            "  " + UiCore.Fg(prioRgb) + PadFixed(prioText, 9);
+                        rows.Add(row);
+                    }
+                }
+
+                UiCore.DrawStandaloneCard(sb, "УСТРОЙСТВА PCI (MSI / ПРИОРИТЕТ)", rows, theme.Accent);
+
+                if (rebootNote)
+                {
+                    sb.Append(UiCore.CanvasEol());
+                    sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+                    sb.Append(UiCore.LeftMargin() + "  " + UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + UiCore.CH_SQ +
+                        " Изменения MSI и приоритета вступят в силу только после перезагрузки ПК!" + UiCore.Normal());
+                    sb.Append(UiCore.CanvasEol());
+                }
+
+                if (resultRows.Count > 0)
+                {
+                    sb.Append(UiCore.CanvasEol());
+                    UiCore.DrawStandaloneCard(sb, "РЕЗУЛЬТАТ", resultRows, theme.Accent);
+                }
+
+                UiCore.FlushFrame(sb);
+
+                List<AdviceItem> tips = new List<AdviceItem>();
+                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Номер (1) или список (1, 3) — переключить MSI ВКЛ/ВЫКЛ. p 2 или п 2 — приоритет прерываний. 0 или Esc — назад."));
+                tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "[НЕТ ПОДД.] — драйвер не объявил поддержку MSI, включение заблокировано. Перед первым изменением устройства исходное состояние сохраняется в бэкап (откат в [10])."));
+                tips.Add(MakeTip("РИСК", ConsoleColor.Yellow, "Янтарные категории (NVMe/SATA/USB xHCI) критичны: отключение MSI требует подтверждения Y/Д. Аудио и устройства без проблем лучше не трогать."));
+                DrawAdviceBox("СОВЕТ", tips);
+
+                UiCore.WritePrompt("Номера для MSI (1, 3) | p N — приоритет | 0 или Esc — назад");
+                bool escaped;
+                string rawInput = ReadLineOrEsc(out escaped);
+                if (escaped || rawInput == null)
+                {
+                    return;
+                }
+
+                string trimmed = rawInput.Trim();
+                if (trimmed == "0")
+                {
+                    return;
+                }
+
+                resultRows.Clear();
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                string lower = trimmed.ToLowerInvariant();
+                if (lower[0] == 'p' || lower[0] == '\u043F')
+                {
+                    if (devices.Count == 0)
+                    {
+                        AddMsiResult(resultRows, UiCore.SEM_ERR, "Список PCI-устройств пуст.");
+                        continue;
+                    }
+
+                    string arg = trimmed.Substring(1).Trim();
+                    int pNum;
+                    if (!int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out pNum) ||
+                        pNum < 1 || pNum > devices.Count)
+                    {
+                        AddMsiResult(resultRows, UiCore.SEM_ERR,
+                            "Неверный ввод: введи p <номер> от 1 до " + devices.Count + ".");
+                        continue;
+                    }
+
+                    HandleMsiPriority(devices[pNum - 1], resultRows, ref rebootNote);
+                    continue;
+                }
+
+                string[] tokens = trimmed.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                List<int> selectedIndices = new List<int>();
+                HashSet<int> seenIdx = new HashSet<int>();
+                List<string> invalidTokens = new List<string>();
+                bool exitRequested = false;
+
+                for (int i = 0; i < tokens.Length; i++)
+                {
+                    int num;
+                    if (int.TryParse(tokens[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out num))
+                    {
+                        if (num == 0 && tokens.Length == 1)
+                        {
+                            exitRequested = true;
+                            break;
+                        }
+                        if (num >= 1 && num <= devices.Count)
+                        {
+                            if (seenIdx.Add(num)) selectedIndices.Add(num);
+                        }
+                        else
+                        {
+                            invalidTokens.Add(tokens[i]);
+                        }
+                    }
+                    else
+                    {
+                        invalidTokens.Add(tokens[i]);
+                    }
+                }
+
+                if (exitRequested) return;
+
+                if (selectedIndices.Count == 0)
+                {
+                    if (devices.Count == 0)
+                    {
+                        AddMsiResult(resultRows, UiCore.SEM_ERR, "Список PCI-устройств пуст.");
+                    }
+                    else
+                    {
+                        AddMsiResult(resultRows, UiCore.SEM_ERR,
+                            "Неверный ввод. Введи номера от 1 до " + devices.Count + " (или p <номер>, 0 / Esc).");
+                    }
+                    continue;
+                }
+
+                if (invalidTokens.Count > 0)
+                {
+                    AddMsiResult(resultRows, UiCore.SEM_WARN,
+                        "Не найдено: " + string.Join(", ", invalidTokens.ToArray()));
+                }
+
+                for (int i = 0; i < selectedIndices.Count; i++)
+                {
+                    HandleMsiToggle(devices[selectedIndices[i] - 1], resultRows, ref rebootNote);
+                }
+            }
         }
 
         // ==================== [9] ПИТАНИЕ, БУСТ ЦП И ТАЙМЕР ====================
