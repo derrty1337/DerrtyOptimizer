@@ -21,6 +21,45 @@ namespace DerrtyOptimizer
         private static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    static class NativeApi
+    {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+        public static int GetRamUsagePercent()
+        {
+            try
+            {
+                MEMORYSTATUSEX ms = new MEMORYSTATUSEX();
+                ms.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+                if (GlobalMemoryStatusEx(ref ms))
+                {
+                    int pct = (int)ms.dwMemoryLoad;
+                    if (pct < 0) pct = 0;
+                    if (pct > 100) pct = 100;
+                    return pct;
+                }
+            }
+            catch { }
+            return -1;
+        }
+    }
+
     partial class Program
     {
         const uint POWER_ATTRIBUTE_HIDE      = 0x00000001u;
@@ -35,20 +74,6 @@ namespace DerrtyOptimizer
         const uint MEM_RESERVE               = 0x00002000u;
         const uint MEM_RELEASE               = 0x00008000u;
         const uint PAGE_READWRITE            = 0x04u;
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct MEMORYSTATUSEX
-        {
-            public uint dwLength;
-            public uint dwMemoryLoad;
-            public ulong ullTotalPhys;
-            public ulong ullAvailPhys;
-            public ulong ullTotalPageFile;
-            public ulong ullAvailPageFile;
-            public ulong ullTotalVirtual;
-            public ulong ullAvailVirtual;
-            public ulong ullAvailExtendedVirtual;
-        }
 
         [StructLayout(LayoutKind.Sequential)]
         struct SYSTEM_POWER_STATUS
@@ -67,9 +92,10 @@ namespace DerrtyOptimizer
         [DllImport("kernel32.dll")]
         static extern IntPtr LocalFree(IntPtr hMem);
 
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+        static bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer)
+        {
+            return NativeApi.GlobalMemoryStatusEx(ref lpBuffer);
+        }
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

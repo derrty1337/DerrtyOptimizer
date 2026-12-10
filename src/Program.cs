@@ -62,9 +62,34 @@ namespace DerrtyOptimizer
         }
     }
 
+    enum HudMenuKind
+    {
+        StartHub,
+        MainList,
+        BenchList
+    }
+
+    class MenuEntry
+    {
+        public int Id;
+        public string KeyLabel;
+        public string Title;
+        public string Desc;
+        public int RowOffset;
+
+        public MenuEntry(int id, string keyLabel, string title, string desc, int rowOffset)
+        {
+            Id = id;
+            KeyLabel = keyLabel;
+            Title = title;
+            Desc = desc;
+            RowOffset = rowOffset;
+        }
+    }
+
     partial class Program
     {
-        public const string APP_VERSION = "0.9v";
+        public const string APP_VERSION = "1.0v";
 
         const char CH_BLOCK = '\u2588';
         const char CH_TRACK = '\u2500';
@@ -225,32 +250,25 @@ namespace DerrtyOptimizer
                         continue;
                     }
 
+                    int lastMainFocus = 1;
                     bool inMainMenu = true;
                     while (inMainMenu)
                     {
-                        DrawMainMenu();
-                        UiCore.WritePrompt("Выберите пункт [0-10]");
-                        string rawChoice = Console.ReadLine();
-                        if (rawChoice == null) return;
-                        string choice = rawChoice.Trim();
+                        int choice = ReadMainMenuChoice(ref lastMainFocus);
 
                         switch (choice)
                         {
-                            case "1":  MenuOptimizationModes(); break;
-                            case "2":  MenuDisksAndSmart(); break;
-                            case "3":  MenuSystemInfo(); break;
-                            case "4":  MenuDismSfc(); break;
-                            case "5":  MenuTempCleaner(); break;
-                            case "6":  MenuNetworkCheck(); break;
-                            case "7":  MenuStartupAndProcesses(); break;
-                            case "8":  MenuMsiMode(); break;
-                            case "9":  MenuPowerAndTimer(); break;
-                            case "10": MenuBackupAndRollback(); break;
-                            case "0":  inMainMenu = false; break;
-                            default:
-                                UiCore.WriteLine("  Неверный пункт. Введи число от 0 до 10.", UiCore.SEM_ERR, false);
-                                Thread.Sleep(750);
-                                break;
+                            case 1:  MenuOptimizationModes(); break;
+                            case 2:  MenuDisksAndSmart(); break;
+                            case 3:  MenuSystemInfo(); break;
+                            case 4:  MenuDismSfc(); break;
+                            case 5:  MenuTempCleaner(); break;
+                            case 6:  MenuNetworkCheck(); break;
+                            case 7:  MenuStartupAndProcesses(); break;
+                            case 8:  MenuMsiMode(); break;
+                            case 9:  MenuPowerAndTimer(); break;
+                            case 10: MenuBackupAndRollback(); break;
+                            case 0:  inMainMenu = false; break;
                         }
                     }
                 }
@@ -274,6 +292,29 @@ namespace DerrtyOptimizer
             return IsLaptop || (DetectedLaptop && !ForceDesktopOverride);
         }
 
+        static readonly MenuEntry[] MainMenuEntries = new MenuEntry[]
+        {
+            new MenuEntry(1,  "[1] ", "Оптимизация ОС (2 режима)",   "Baseline и Pro Gaming",      11),
+            new MenuEntry(2,  "[2] ", "Диски, место и SMART SSD",    "TRIM, износ, температура",   12),
+            new MenuEntry(3,  "[3] ", "Система и отчёт (.txt)",      "Железо, драйверы, экспорт",  13),
+            new MenuEntry(4,  "[4] ", "Проверка файлов (DISM/SFC)",  "Целостность компонентов ОС", 14),
+            new MenuEntry(5,  "[5] ", "Очистка временных файлов",    "Безопасный фильтр >24 ч.",   15),
+            new MenuEntry(6,  "[6] ", "Сеть, пинг и сброс DNS",      "Тест 1.1.1.1 и flushdns",    19),
+            new MenuEntry(7,  "[7] ", "Автозагрузка и процессы",     "Менеджер StartupApproved",   20),
+            new MenuEntry(8,  "[8] ", "Режим прерываний (MSI Mode)", "PCI: GPU, Сеть, USB, NVMe",  21),
+            new MenuEntry(9,  "[9] ", "Питание, буст ЦП и таймер",   "Turbo Boost и тест 1 мс",    22),
+            new MenuEntry(10, "[10]", "Бэкап и откат настроек",      "SHA-256 откат и точка ОС",   23)
+        };
+
+        static readonly MenuEntry[] BenchMenuEntries = new MenuEntry[]
+        {
+            new MenuEntry(1, "[1] ", "Скорость интернета",       "Загрузка (Мбит/с) + пинг и джиттер", 12),
+            new MenuEntry(2, "[2] ", "Процессор (CPU)",          "1 ядро + все потоки, масштаб",       13),
+            new MenuEntry(3, "[3] ", "Оперативная память (RAM)", "Чтение / Запись / Копия + задержка", 14),
+            new MenuEntry(4, "[4] ", "Диск / SSD",               "Скорость записи и чтения (256 МБ)",  15),
+            new MenuEntry(5, "[5] ", "Видеокарта (GPU)",         "Живой монитор датчиков и частот",    16)
+        };
+
         static int SelectDeviceProfile()
         {
             bool detectedLaptop = DetectedLaptop;
@@ -282,59 +323,17 @@ namespace DerrtyOptimizer
             UiCore.SetTheme(UiCore.ThemeStartHub);
             Console.Title = "Optimizer by DERRTY " + APP_VERSION;
 
+            int focus = detectedLaptop ? 2 : 1;
+
             while (true)
             {
-                UiTheme theme = UiCore.ThemeStartHub;
-                StringBuilder sb = new StringBuilder(6144);
-                // 27 строк рамки + 1 строка нижней тени + 1 пустая + 1 промпт = 30 строк
-                UiCore.BeginFrame(sb, 27, true);
+                int input = ReadMenuChoice(
+                    HudMenuKind.StartHub,
+                    UiCore.ThemeStartHub,
+                    0, 3, 1, false,
+                    focus, detectedLaptop);
 
-                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
-                UiCore.AppendLogoBlock(sb, theme, QuickHwLine);
-
-                string leftTitle = "  " + UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБЕРИТЕ РЕЖИМ РАБОТЫ" + UiCore.Normal();
-                string detectText = detectedLaptop
-                    ? "Обнаружено: Ноутбук (рекомендуем 2)"
-                    : "Обнаружено: ПК (рекомендуем 1)";
-                string rightDetect = UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + detectText + "  ";
-                int gapLen = UiCore.PANEL_INNER - UiCore.VisibleLength(leftTitle) - UiCore.VisibleLength(rightDetect);
-                if (gapLen < 1) gapLen = 1;
-                UiCore.AppendPanelRow(sb, theme, leftTitle + new string(' ', gapLen) + rightDetect);
-                UiCore.AppendPanelEmpty(sb, theme);
-
-                UiCore.AppendHalfCardPair(
-                    sb, theme,
-                    "1", "DESKTOP", !detectedLaptop ? "РЕКОМ." : "", !detectedLaptop,
-                    "Настольный ПК \u2022 Максимум FPS",
-                    "Питание AC, Game Mode, Твики",
-                    "2", "LAPTOP", detectedLaptop ? "РЕКОМ." : "", detectedLaptop,
-                    "Ноутбук \u2022 Защита S0ix и АКБ",
-                    "Turbo Boost, холодный режим");
-
-                UiCore.AppendPanelEmpty(sb, theme);
-
-                UiCore.AppendWideCardTop(sb, theme, "3", "BENCHMARK HUB");
-                UiCore.AppendWideCardRow(sb, theme, "");
-                UiCore.AppendWideCardRow(sb, theme,
-                    "  " + UiCore.Fg(UiCore.TEXT_PRIMARY) + "Тесты железа и сети: Интернет, CPU, ОЗУ, SSD и живые датчики GPU");
-                UiCore.AppendWideCardRow(sb, theme,
-                    "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Замеры до/после оптимизации \u2022 Телеметрия и стабильность системы");
-                UiCore.AppendWideCardRow(sb, theme, "");
-                UiCore.AppendWideCardBottom(sb, theme);
-
-                UiCore.AppendPanelEmpty(sb, theme);
-
-                string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
-                UiCore.AppendHudBottom(sb, theme, "0", "Выход", s0Tag);
-
-                UiCore.FlushFrame(sb);
-                UiCore.WritePrompt("Выберите режим [0-3]");
-
-                string rawInput = Console.ReadLine();
-                if (rawInput == null) return 0;
-                string input = rawInput.Trim();
-
-                if (input == "1")
+                if (input == 1)
                 {
                     if (detectedLaptop)
                     {
@@ -344,6 +343,7 @@ namespace DerrtyOptimizer
                         UiCore.WriteInlinePrompt("Всё равно открыть режим DESKTOP? [Y/N]: ");
                         if (!IsYesInput(Console.ReadLine()))
                         {
+                            focus = 2;
                             continue;
                         }
                         ForceDesktopOverride = true;
@@ -358,7 +358,7 @@ namespace DerrtyOptimizer
                     Console.Title = "Optimizer by DERRTY " + APP_VERSION + "  //  DESKTOP";
                     return 1;
                 }
-                if (input == "2")
+                if (input == 2)
                 {
                     if (!detectedLaptop)
                     {
@@ -367,6 +367,7 @@ namespace DerrtyOptimizer
                         UiCore.WriteInlinePrompt("Всё равно открыть режим LAPTOP? [Y/N]: ");
                         if (!IsYesInput(Console.ReadLine()))
                         {
+                            focus = 1;
                             continue;
                         }
                     }
@@ -377,132 +378,620 @@ namespace DerrtyOptimizer
                     Console.Title = "Optimizer by DERRTY " + APP_VERSION + "  //  LAPTOP";
                     return 2;
                 }
-                if (input == "3")
+                if (input == 3)
                 {
                     return 3;
                 }
-                if (input == "0")
+                if (input == 0)
                 {
                     return 0;
                 }
-
-                UiCore.WriteLine("  Введи 1, 2, 3 или 0.", UiCore.SEM_ERR, false);
-                Thread.Sleep(700);
             }
         }
 
         // ==================== [3 НА СТАРТЕ] ЦЕНТР ТЕСТОВ И БЕНЧМАРКОВ ====================
         static void MenuBenchmarks()
         {
+            int lastBenchFocus = 1;
             while (true)
             {
-                UiTheme theme = UiCore.ThemeBenchmark;
-                UiCore.SetTheme(theme);
-                Accent = theme.FallbackAccent;
-
-                StringBuilder sb = new StringBuilder(5120);
-                // 21 строка рамки + 1 строка нижней тени + 1 пустая + 1 промпт = 24 строки
-                UiCore.BeginFrame(sb, 21, true);
-
-                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
-                UiCore.AppendLogoBlock(sb, theme, QuickHwLine);
-
-                UiCore.AppendWideCardTop(sb, theme, "", "ТЕСТЫ ПРОИЗВОДИТЕЛЬНОСТИ И ДАТЧИКИ");
-                UiCore.AppendWideCardRow(sb, theme, "");
-                AppendBenchRow(sb, theme, "[1] ", "Скорость интернета",       "Загрузка (Мбит/с) + пинг и джиттер");
-                AppendBenchRow(sb, theme, "[2] ", "Процессор (CPU)",          "1 ядро + все потоки, масштаб");
-                AppendBenchRow(sb, theme, "[3] ", "Оперативная память (RAM)", "Чтение / Запись / Копия + задержка");
-                AppendBenchRow(sb, theme, "[4] ", "Диск / SSD",               "Скорость записи и чтения (256 МБ)");
-                AppendBenchRow(sb, theme, "[5] ", "Видеокарта (GPU)",         "Живой монитор датчиков и частот");
-                UiCore.AppendWideCardRow(sb, theme, "");
-                UiCore.AppendWideCardBottom(sb, theme);
-
-                UiCore.AppendPanelEmpty(sb, theme);
-                UiCore.AppendHudBottom(sb, theme, "0", "Назад к стартовому экрану", "5 ТЕСТОВ");
-
-                UiCore.FlushFrame(sb);
-                UiCore.WritePrompt("Выберите тест [0-5]");
-
-                string rawCh = Console.ReadLine();
-                if (rawCh == null) return;
-                string ch = rawCh.Trim();
+                int ch = ReadBenchmarkMenuChoice(ref lastBenchFocus);
 
                 switch (ch)
                 {
-                    case "1": BenchInternet(); break;
-                    case "2": BenchCpu(); break;
-                    case "3": BenchRam(); break;
-                    case "4": BenchDisk(); break;
-                    case "5": BenchGpuMonitor(); break;
-                    case "0": return;
-                    default:
-                        UiCore.WriteLine("  Введи число от 0 до 5.", UiCore.SEM_ERR, false);
-                        Thread.Sleep(700);
-                        break;
+                    case 1: BenchInternet(); break;
+                    case 2: BenchCpu(); break;
+                    case 3: BenchRam(); break;
+                    case 4: BenchDisk(); break;
+                    case 5: BenchGpuMonitor(); break;
+                    case 0: return;
                 }
             }
         }
 
-        static void AppendBenchRow(StringBuilder sb, UiTheme theme, string key, string title, string desc)
-        {
-            string line =
-                "  " +
-                UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(key, 4) + UiCore.Normal() +
-                " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(title, 27) +
-                "  " + UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.CH_DASH + "  " +
-                UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(desc, 36);
-            UiCore.AppendWideCardRow(sb, theme, line);
-        }
-
-        // ==================== ГЛАВНОЕ МЕНЮ ====================
-        static void DrawMainMenu()
+        static int ReadMainMenuChoice(ref int lastFocus)
         {
             UiTheme theme = IsLaptop ? UiCore.ThemeLaptop : UiCore.ThemeDesktop;
+            int choice = ReadMenuChoice(
+                HudMenuKind.MainList,
+                theme,
+                0, 10, 2, true,
+                lastFocus, DetectedLaptop);
+            if (choice >= 1 && choice <= 10)
+            {
+                lastFocus = choice;
+            }
+            return choice;
+        }
+
+        static int ReadBenchmarkMenuChoice(ref int lastFocus)
+        {
+            int choice = ReadMenuChoice(
+                HudMenuKind.BenchList,
+                UiCore.ThemeBenchmark,
+                0, 5, 1, true,
+                lastFocus, DetectedLaptop);
+            if (choice >= 1 && choice <= 5)
+            {
+                lastFocus = choice;
+            }
+            return choice;
+        }
+
+        // ==================== ЖИВОЙ HUD-РЕНДЕР И НАВИГАЦИЯ СТРЕЛКАМИ/ЦИФРАМИ ====================
+        static string[] BuildStartHubHalfRows(UiTheme theme, bool detectedLaptop, int focused)
+        {
+            return UiCore.BuildHalfCardPairRows(
+                theme,
+                "1", "DESKTOP", !detectedLaptop ? "РЕКОМ." : "", focused == 1,
+                "Настольный ПК \u2022 Максимум FPS",
+                "Питание AC, Game Mode, Твики",
+                "2", "LAPTOP", detectedLaptop ? "РЕКОМ." : "", focused == 2,
+                "Ноутбук \u2022 Защита S0ix и АКБ",
+                "Turbo Boost, холодный режим");
+        }
+
+        static string[] BuildStartHubWideRows(UiTheme theme, bool active)
+        {
+            string lead = active
+                ? (" " + UiCore.Fg(theme.Highlight) + UiCore.CH_TRI + " ")
+                : "   ";
+            string line1 = lead + (active ? UiCore.Bold() : "") + UiCore.Fg(UiCore.TEXT_PRIMARY) +
+                "Тесты железа и сети: Интернет, CPU, ОЗУ, SSD и живые датчики GPU" + UiCore.Normal();
+            string line2 = lead + UiCore.Fg(active ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY) +
+                "Замеры до/после оптимизации \u2022 Телеметрия и стабильность системы";
+
+            return new string[]
+            {
+                UiCore.BuildWideCardTopInner(theme, "3", "BENCHMARK HUB", "", active),
+                UiCore.BuildWideCardRowInner(theme, "", active, active),
+                UiCore.BuildWideCardRowInner(theme, line1, active, active),
+                UiCore.BuildWideCardRowInner(theme, line2, active, active),
+                UiCore.BuildWideCardRowInner(theme, "", active, active),
+                UiCore.BuildWideCardBottomInner(theme, active)
+            };
+        }
+
+        static string BuildListMenuRowText(UiTheme theme, MenuEntry entry, bool active, int titleWidth, int descMax)
+        {
+            string lead = active
+                ? (" " + UiCore.Fg(theme.Highlight) + UiCore.CH_TRI + " ")
+                : "   ";
+            Rgb keyCol = active ? theme.Highlight : theme.AccentA;
+            Rgb dashCol = active ? theme.AccentA : theme.BorderMuted;
+            Rgb descCol = active ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
+
+            return
+                lead +
+                UiCore.Bold() + UiCore.Fg(keyCol) + PadFixed(entry.KeyLabel, 4) + UiCore.Normal() +
+                " " + (active ? UiCore.Bold() : "") + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(entry.Title, titleWidth) + UiCore.Normal() +
+                "  " + UiCore.Fg(dashCol) + UiCore.CH_DASH + "  " +
+                UiCore.Fg(descCol) + UiCore.TruncatePlain(entry.Desc, descMax);
+        }
+
+        static HudLayout RenderMenuFullFrame(
+            HudMenuKind kind,
+            UiTheme theme,
+            int focused,
+            bool detectedLaptop,
+            double phase,
+            int ramPct,
+            string timeStr,
+            string rangeHint,
+            string digitBuf,
+            string errorHint)
+        {
+            StringBuilder sb = new StringBuilder(8192);
+            int bodyRows = (kind == HudMenuKind.BenchList) ? 21 : 27;
+            HudLayout layout = UiCore.BeginFrameHud(sb, bodyRows, true);
+
+            UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+            UiCore.AppendLogoBlock(sb, theme, QuickHwLine, phase, ramPct, timeStr);
+
+            if (kind == HudMenuKind.StartHub)
+            {
+                string leftTitle = "  " + UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБЕРИТЕ РЕЖИМ РАБОТЫ" + UiCore.Normal();
+                string detectText = detectedLaptop
+                    ? "Обнаружено: Ноутбук (рекомендуем 2)"
+                    : "Обнаружено: ПК (рекомендуем 1)";
+                string rightDetect = UiCore.Fg(theme.AccentA) + UiCore.CH_SQ + " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + detectText + "  ";
+                int gapLen = UiCore.PANEL_INNER - UiCore.VisibleLength(leftTitle) - UiCore.VisibleLength(rightDetect);
+                if (gapLen < 1) gapLen = 1;
+                UiCore.AppendPanelRow(sb, theme, leftTitle + new string(' ', gapLen) + rightDetect);
+                UiCore.AppendPanelEmpty(sb, theme);
+
+                string[] halfRows = BuildStartHubHalfRows(theme, detectedLaptop, focused);
+                for (int i = 0; i < halfRows.Length; i++)
+                {
+                    UiCore.AppendPanelRow(sb, theme, halfRows[i]);
+                }
+
+                UiCore.AppendPanelEmpty(sb, theme);
+
+                string[] wideRows = BuildStartHubWideRows(theme, focused == 3);
+                for (int i = 0; i < wideRows.Length; i++)
+                {
+                    UiCore.AppendPanelRow(sb, theme, wideRows[i]);
+                }
+
+                UiCore.AppendPanelEmpty(sb, theme);
+                string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
+                UiCore.AppendHudBottom(sb, theme, "0", "Выход", s0Tag, focused == 0);
+            }
+            else if (kind == HudMenuKind.MainList)
+            {
+                UiCore.AppendWideCardTop(sb, theme, "", "СИСТЕМА И ДИСКИ", "01..05", false);
+                for (int i = 0; i < 5; i++)
+                {
+                    MenuEntry e = MainMenuEntries[i];
+                    bool act = (focused == e.Id);
+                    UiCore.AppendWideCardRow(sb, theme, BuildListMenuRowText(theme, e, act, 29, 32), false, act);
+                }
+                UiCore.AppendWideCardBottom(sb, theme, false);
+
+                UiCore.AppendPanelEmpty(sb, theme);
+
+                UiCore.AppendWideCardTop(sb, theme, "", "СЕТЬ, ПИТАНИЕ И ТЮНИНГ", "06..10", false);
+                for (int i = 5; i < 10; i++)
+                {
+                    MenuEntry e = MainMenuEntries[i];
+                    bool act = (focused == e.Id);
+                    UiCore.AppendWideCardRow(sb, theme, BuildListMenuRowText(theme, e, act, 29, 32), false, act);
+                }
+                UiCore.AppendWideCardBottom(sb, theme, false);
+
+                UiCore.AppendPanelEmpty(sb, theme);
+                string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
+                UiCore.AppendHudBottom(sb, theme, "0", "Назад к выбору устройства", s0Tag, focused == 0);
+            }
+            else
+            {
+                UiCore.AppendWideCardTop(sb, theme, "", "ТЕСТЫ ПРОИЗВОДИТЕЛЬНОСТИ И ДАТЧИКИ", "5 МОДУЛЕЙ", false);
+                UiCore.AppendWideCardRow(sb, theme, "", false, false);
+                for (int i = 0; i < BenchMenuEntries.Length; i++)
+                {
+                    MenuEntry e = BenchMenuEntries[i];
+                    bool act = (focused == e.Id);
+                    UiCore.AppendWideCardRow(sb, theme, BuildListMenuRowText(theme, e, act, 27, 35), false, act);
+                }
+                UiCore.AppendWideCardRow(sb, theme, "", false, false);
+                UiCore.AppendWideCardBottom(sb, theme, false);
+
+                UiCore.AppendPanelEmpty(sb, theme);
+                UiCore.AppendHudBottom(sb, theme, "0", "Назад к стартовому экрану", "БЕЗ ПРАВОК ОС", focused == 0);
+            }
+
+            sb.Append(UiCore.CanvasEol());
+            UiCore.AppendInteractivePrompt(sb, theme, rangeHint, digitBuf, errorHint);
+            UiCore.FlushFrame(sb);
+            return layout;
+        }
+
+        static void AppendMenuFocusPatch(
+            StringBuilder sb,
+            HudMenuKind kind,
+            UiTheme theme,
+            HudLayout layout,
+            bool detectedLaptop,
+            int oldFocus,
+            int newFocus)
+        {
+            if (oldFocus == newFocus) return;
+
+            if (kind == HudMenuKind.StartHub)
+            {
+                if (oldFocus == 1 || oldFocus == 2 || newFocus == 1 || newFocus == 2)
+                {
+                    string[] halfRows = BuildStartHubHalfRows(theme, detectedLaptop, newFocus);
+                    for (int i = 0; i < halfRows.Length; i++)
+                    {
+                        UiCore.MoveCursor(sb, layout.TopRow + 12 + i, layout.BoxLeftCol);
+                        UiCore.AppendPanelRowCore(sb, theme, halfRows[i]);
+                    }
+                }
+                if (oldFocus == 3 || newFocus == 3)
+                {
+                    string[] wideRows = BuildStartHubWideRows(theme, newFocus == 3);
+                    for (int i = 0; i < wideRows.Length; i++)
+                    {
+                        UiCore.MoveCursor(sb, layout.TopRow + 19 + i, layout.BoxLeftCol);
+                        UiCore.AppendPanelRowCore(sb, theme, wideRows[i]);
+                    }
+                }
+                if (oldFocus == 0 || newFocus == 0)
+                {
+                    string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
+                    UiCore.MoveCursor(sb, layout.BottomRow, layout.BoxLeftCol);
+                    UiCore.AppendHudBottomCore(sb, theme, "0", "Выход", s0Tag, newFocus == 0);
+                }
+                return;
+            }
+
+            MenuEntry[] entries = (kind == HudMenuKind.MainList) ? MainMenuEntries : BenchMenuEntries;
+            int titleW = (kind == HudMenuKind.MainList) ? 29 : 27;
+            int descMax = (kind == HudMenuKind.MainList) ? 32 : 35;
+
+            if (oldFocus >= 1 && oldFocus <= entries.Length)
+            {
+                MenuEntry eOld = entries[oldFocus - 1];
+                string textOld = BuildListMenuRowText(theme, eOld, false, titleW, descMax);
+                UiCore.MoveCursor(sb, layout.TopRow + eOld.RowOffset, layout.CardInnerCol);
+                sb.Append(UiCore.NORM_SEQ);
+                sb.Append(UiCore.Bg(theme.Card));
+                sb.Append(UiCore.Fg(UiCore.TEXT_PRIMARY));
+                sb.Append(UiCore.PadRightAnsi(textOld, UiCore.CARD_WIDE - 2));
+                sb.Append(UiCore.Normal());
+            }
+
+            if (newFocus >= 1 && newFocus <= entries.Length)
+            {
+                MenuEntry eNew = entries[newFocus - 1];
+                string textNew = BuildListMenuRowText(theme, eNew, true, titleW, descMax);
+                UiCore.MoveCursor(sb, layout.TopRow + eNew.RowOffset, layout.CardInnerCol);
+                sb.Append(UiCore.NORM_SEQ);
+                sb.Append(UiCore.Bg(theme.CardActive));
+                sb.Append(UiCore.Fg(UiCore.TEXT_PRIMARY));
+                sb.Append(UiCore.PadRightAnsi(textNew, UiCore.CARD_WIDE - 2));
+                sb.Append(UiCore.Normal());
+            }
+
+            if (oldFocus == 0 || newFocus == 0)
+            {
+                UiCore.MoveCursor(sb, layout.BottomRow, layout.BoxLeftCol);
+                if (kind == HudMenuKind.MainList)
+                {
+                    string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
+                    UiCore.AppendHudBottomCore(sb, theme, "0", "Назад к выбору устройства", s0Tag, newFocus == 0);
+                }
+                else
+                {
+                    UiCore.AppendHudBottomCore(sb, theme, "0", "Назад к стартовому экрану", "БЕЗ ПРАВОК ОС", newFocus == 0);
+                }
+            }
+        }
+
+        static int ReadMenuChoice(
+            HudMenuKind kind,
+            UiTheme theme,
+            int minChoice,
+            int maxChoice,
+            int maxDigits,
+            bool allowEscBack,
+            int initialFocus,
+            bool detectedLaptop)
+        {
             UiCore.SetTheme(theme);
             Accent = theme.FallbackAccent;
 
-            StringBuilder sb = new StringBuilder(6144);
-            // 27 строк рамки + 1 строка нижней тени + 1 пустая + 1 промпт = 30 строк
-            UiCore.BeginFrame(sb, 27, true);
+            string rangeHint;
+            if (kind == HudMenuKind.StartHub)
+            {
+                rangeHint = UiCore.CH_UP_A.ToString() + UiCore.CH_DN_A + UiCore.CH_LT_A + UiCore.CH_ARROW + " / 0-3";
+            }
+            else if (kind == HudMenuKind.MainList)
+            {
+                rangeHint = UiCore.CH_UP_A.ToString() + UiCore.CH_DN_A + " / 0-10";
+            }
+            else
+            {
+                rangeHint = UiCore.CH_UP_A.ToString() + UiCore.CH_DN_A + " / 0-5";
+            }
 
-            UiCore.AppendHudTop(sb, theme, theme.HudTitle);
-            UiCore.AppendLogoBlock(sb, theme, QuickHwLine);
+            if (initialFocus < 1 || initialFocus > maxChoice) initialFocus = 1;
 
-            UiCore.AppendWideCardTop(sb, theme, "", "СИСТЕМА И ДИСКИ");
-            AppendMainMenuRow(sb, theme, "[1] ", "Оптимизация ОС (2 режима)",   "Baseline и Pro Gaming");
-            AppendMainMenuRow(sb, theme, "[2] ", "Диски, место и SMART SSD",    "TRIM, износ, температура");
-            AppendMainMenuRow(sb, theme, "[3] ", "Система и отчёт (.txt)",      "Железо, драйверы, экспорт");
-            AppendMainMenuRow(sb, theme, "[4] ", "Проверка файлов (DISM/SFC)",  "Целостность компонентов ОС");
-            AppendMainMenuRow(sb, theme, "[5] ", "Очистка временных файлов",    "Безопасный фильтр >24 ч.");
-            UiCore.AppendWideCardBottom(sb, theme);
+            // Режим перенаправленного ввода (скрипты / пайпы)
+            if (Console.IsInputRedirected)
+            {
+                while (true)
+                {
+                    RenderMenuFullFrame(
+                        kind, theme, initialFocus, detectedLaptop,
+                        0.0, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm"),
+                        rangeHint, "", "");
+                    string raw = Console.ReadLine();
+                    if (raw == null) return 0;
+                    int val;
+                    if (int.TryParse(raw.Trim(), out val) && val >= minChoice && val <= maxChoice)
+                    {
+                        return val;
+                    }
+                }
+            }
 
-            UiCore.AppendPanelEmpty(sb, theme);
+            int focused = initialFocus;
+            int lastCardFocus = initialFocus;
+            int lastTopCard = (kind == HudMenuKind.StartHub && (initialFocus == 1 || initialFocus == 2))
+                ? initialFocus
+                : (detectedLaptop ? 2 : 1);
 
-            UiCore.AppendWideCardTop(sb, theme, "", "СЕТЬ, ПИТАНИЕ И ТЮНИНГ");
-            AppendMainMenuRow(sb, theme, "[6] ", "Сеть, пинг и сброс DNS",      "Тест 1.1.1.1 и flushdns");
-            AppendMainMenuRow(sb, theme, "[7] ", "Автозагрузка и процессы",     "Менеджер StartupApproved");
-            AppendMainMenuRow(sb, theme, "[8] ", "Режим прерываний (MSI Mode)", "PCI: GPU, Сеть, USB, NVMe");
-            AppendMainMenuRow(sb, theme, "[9] ", "Питание, буст ЦП и таймер",   "Turbo Boost и тест 1 мс");
-            AppendMainMenuRow(sb, theme, "[10]", "Бэкап и откат настроек",      "SHA-256 откат и точка ОС");
-            UiCore.AppendWideCardBottom(sb, theme);
+            string digitBuf = "";
+            string errorHint = "";
+            double phase = 0.0;
+            int ramPct = NativeApi.GetRamUsagePercent();
+            string timeStr = DateTime.Now.ToString("HH:mm");
 
-            UiCore.AppendPanelEmpty(sb, theme);
+            Stopwatch sw = Stopwatch.StartNew();
+            long lastAnimMs = 0;
+            long lastTelemetryMs = 0;
+            int lastWinW = -1;
+            int lastWinH = -1;
+            bool needFullRedraw = true;
+            HudLayout layout = new HudLayout();
+            bool cursorHidden = false;
 
-            string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
-            UiCore.AppendHudBottom(sb, theme, "0", "Назад к выбору устройства", s0Tag);
+            try
+            {
+                if (UiCore.TrueColorEnabled)
+                {
+                    UiCore.HideCursor();
+                    cursorHidden = true;
+                }
 
-            UiCore.FlushFrame(sb);
-        }
+                while (true)
+                {
+                    int curW, curH;
+                    UiCore.GetWindowSizeSafe(out curW, out curH);
+                    if (needFullRedraw || curW != lastWinW || curH != lastWinH)
+                    {
+                        lastWinW = curW;
+                        lastWinH = curH;
+                        ramPct = NativeApi.GetRamUsagePercent();
+                        timeStr = DateTime.Now.ToString("HH:mm");
+                        lastTelemetryMs = sw.ElapsedMilliseconds;
+                        layout = RenderMenuFullFrame(
+                            kind, theme, focused, detectedLaptop,
+                            phase, ramPct, timeStr,
+                            rangeHint, digitBuf, errorHint);
+                        needFullRedraw = false;
+                        lastAnimMs = sw.ElapsedMilliseconds;
+                    }
 
-        static void AppendMainMenuRow(StringBuilder sb, UiTheme theme, string key, string title, string hint)
-        {
-            string line =
-                "  " +
-                UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(key, 4) + UiCore.Normal() +
-                " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(title, 29) +
-                "  " + UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.CH_DASH + "  " +
-                UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(hint, 34);
-            UiCore.AppendWideCardRow(sb, theme, line);
+                    while (Console.KeyAvailable)
+                    {
+                        ConsoleKeyInfo ki = Console.ReadKey(true);
+                        if (IsIgnoredSystemKey(ki.Key)) continue;
+
+                        int prevFocus = focused;
+                        string prevBuf = digitBuf;
+                        string prevErr = errorHint;
+                        bool hasCtrlOrAlt = (ki.Modifiers & (ConsoleModifiers.Control | ConsoleModifiers.Alt)) != 0;
+
+                        if (ki.Key == ConsoleKey.Escape)
+                        {
+                            if (allowEscBack)
+                            {
+                                return 0;
+                            }
+                            continue;
+                        }
+
+                        if (ki.Key == ConsoleKey.Enter)
+                        {
+                            if (digitBuf.Length > 0)
+                            {
+                                int typed;
+                                if (int.TryParse(digitBuf, out typed) && typed >= minChoice && typed <= maxChoice)
+                                {
+                                    return typed;
+                                }
+                                errorHint = string.Format("Нет пункта {0} (доступно {1}-{2})", digitBuf, minChoice, maxChoice);
+                                digitBuf = "";
+                                focused = lastCardFocus;
+                            }
+                            else
+                            {
+                                return focused;
+                            }
+                        }
+                        else if (ki.Key == ConsoleKey.UpArrow || ki.Key == ConsoleKey.DownArrow ||
+                                 ki.Key == ConsoleKey.LeftArrow || ki.Key == ConsoleKey.RightArrow)
+                        {
+                            digitBuf = "";
+                            errorHint = "";
+
+                            if (kind == HudMenuKind.StartHub)
+                            {
+                                if (focused == 0)
+                                {
+                                    focused = lastCardFocus;
+                                }
+                                else if (ki.Key == ConsoleKey.LeftArrow)
+                                {
+                                    if (focused == 1) focused = 2;
+                                    else if (focused == 2) focused = 1;
+                                    else focused = 1;
+                                }
+                                else if (ki.Key == ConsoleKey.RightArrow)
+                                {
+                                    if (focused == 1) focused = 2;
+                                    else if (focused == 2) focused = 1;
+                                    else focused = 2;
+                                }
+                                else if (ki.Key == ConsoleKey.DownArrow || ki.Key == ConsoleKey.UpArrow)
+                                {
+                                    if (focused == 1 || focused == 2)
+                                    {
+                                        lastTopCard = focused;
+                                        focused = 3;
+                                    }
+                                    else
+                                    {
+                                        focused = lastTopCard;
+                                    }
+                                }
+
+                                lastCardFocus = focused;
+                                if (focused == 1 || focused == 2) lastTopCard = focused;
+                            }
+                            else
+                            {
+                                if (ki.Key == ConsoleKey.UpArrow)
+                                {
+                                    if (focused == 0) focused = lastCardFocus;
+                                    else focused = (focused <= 1) ? maxChoice : (focused - 1);
+                                    lastCardFocus = focused;
+                                }
+                                else if (ki.Key == ConsoleKey.DownArrow)
+                                {
+                                    if (focused == 0) focused = lastCardFocus;
+                                    else focused = (focused >= maxChoice) ? 1 : (focused + 1);
+                                    lastCardFocus = focused;
+                                }
+                            }
+                        }
+                        else if (ki.Key == ConsoleKey.Backspace)
+                        {
+                            errorHint = "";
+                            if (digitBuf.Length > 0)
+                            {
+                                digitBuf = digitBuf.Substring(0, digitBuf.Length - 1);
+                                if (digitBuf.Length == 0)
+                                {
+                                    focused = lastCardFocus;
+                                }
+                                else
+                                {
+                                    int parsed;
+                                    if (int.TryParse(digitBuf, out parsed) && parsed >= minChoice && parsed <= maxChoice)
+                                    {
+                                        focused = parsed;
+                                        if (parsed >= 1)
+                                        {
+                                            lastCardFocus = parsed;
+                                            if (kind == HudMenuKind.StartHub && (parsed == 1 || parsed == 2))
+                                            {
+                                                lastTopCard = parsed;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else if (!hasCtrlOrAlt && ki.KeyChar >= '0' && ki.KeyChar <= '9')
+                        {
+                            errorHint = "";
+                            if (digitBuf.Length < maxDigits)
+                            {
+                                digitBuf = digitBuf + ki.KeyChar;
+                                int parsed;
+                                if (int.TryParse(digitBuf, out parsed) && parsed >= minChoice && parsed <= maxChoice)
+                                {
+                                    focused = parsed;
+                                    if (parsed >= 1)
+                                    {
+                                        lastCardFocus = parsed;
+                                        if (kind == HudMenuKind.StartHub && (parsed == 1 || parsed == 2))
+                                        {
+                                            lastTopCard = parsed;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (focused != prevFocus || digitBuf != prevBuf || errorHint != prevErr)
+                        {
+                            if (layout.CanAnimate)
+                            {
+                                StringBuilder patch = new StringBuilder(2048);
+                                AppendMenuFocusPatch(patch, kind, theme, layout, detectedLaptop, prevFocus, focused);
+                                UiCore.MoveCursor(patch, layout.PromptRow, 1);
+                                UiCore.AppendInteractivePrompt(patch, theme, rangeHint, digitBuf, errorHint);
+                                Console.Write(patch.ToString());
+                            }
+                            else
+                            {
+                                needFullRedraw = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (needFullRedraw) continue;
+
+                    long nowMs = sw.ElapsedMilliseconds;
+                    if (layout.CanAnimate && (nowMs - lastAnimMs >= 80))
+                    {
+                        lastAnimMs = nowMs;
+                        phase += 0.14;
+
+                        bool telemetryUpdated = false;
+                        if (nowMs - lastTelemetryMs >= 1000)
+                        {
+                            lastTelemetryMs = nowMs;
+                            int newRam = NativeApi.GetRamUsagePercent();
+                            string newTime = DateTime.Now.ToString("HH:mm");
+                            if (newRam != ramPct || newTime != timeStr)
+                            {
+                                ramPct = newRam;
+                                timeStr = newTime;
+                                telemetryUpdated = true;
+                            }
+                        }
+
+                        StringBuilder tickSb = new StringBuilder(4096);
+                        UiCore.AppendLogoPatch(tickSb, theme, layout, phase);
+                        if (telemetryUpdated)
+                        {
+                            UiCore.AppendSysLivePatch(tickSb, theme, layout, ramPct, timeStr, phase);
+                        }
+                        else
+                        {
+                            UiCore.AppendSysDotPatch(tickSb, theme, layout, ramPct, timeStr, phase);
+                        }
+                        Console.Write(tickSb.ToString());
+                    }
+
+                    // Сон с быстрым откликом на клавиши при ~12 FPS обновлении кадров (шаг 80 мс)
+                    for (int slice = 0; slice < 4 && !Console.KeyAvailable; slice++)
+                    {
+                        Thread.Sleep(20);
+                    }
+                }
+            }
+            finally
+            {
+                if (UiCore.TrueColorEnabled)
+                {
+                    StringBuilder exitSb = new StringBuilder(256);
+                    if (layout.CanAnimate && layout.PromptRow > 0)
+                    {
+                        UiCore.MoveCursor(exitSb, layout.PromptRow, 1);
+                        UiCore.AppendInteractivePrompt(exitSb, theme, rangeHint, digitBuf, "");
+                    }
+                    exitSb.Append(UiCore.CanvasEol());
+                    if (cursorHidden)
+                    {
+                        exitSb.Append(UiCore.CURSOR_SHOW);
+                    }
+                    exitSb.Append(UiCore.CanvasBase());
+                    Console.Write(exitSb.ToString());
+                }
+                else
+                {
+                    Console.WriteLine();
+                }
+            }
         }
 
         // ==================== СИСТЕМНЫЕ УТИЛИТЫ ====================

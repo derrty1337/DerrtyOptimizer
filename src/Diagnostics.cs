@@ -53,7 +53,7 @@ namespace DerrtyOptimizer
                             raw = raw.Replace("(R)", "").Replace("(TM)", "").Replace("CPU", "").Replace("Processor", "");
                             raw = Regex.Replace(raw, @"\d+-Core.*", "", RegexOptions.IgnoreCase);
                             raw = Regex.Replace(raw, @"\s+", " ").Trim();
-                            if (raw.Length > 28) raw = raw.Substring(0, 28).Trim();
+                            if (raw.Length > 26) raw = raw.Substring(0, 26).Trim();
                             if (raw.Length > 0) cpu = raw;
                             break;
                         }
@@ -69,7 +69,7 @@ namespace DerrtyOptimizer
                 if (GlobalMemoryStatusEx(ref ms) && ms.ullTotalPhys > 0)
                 {
                     double gb = Math.Round(ms.ullTotalPhys / 1073741824.0);
-                    ram = gb.ToString("F0") + " ГБ ОЗУ";
+                    ram = gb.ToString("F0") + " ГБ";
                 }
             }
             catch { }
@@ -86,7 +86,7 @@ namespace DerrtyOptimizer
                             using (mo)
                             {
                                 double gb = Math.Round(Convert.ToDouble(mo["TotalVisibleMemorySize"]) / 1048576.0);
-                                ram = gb.ToString("F0") + " ГБ ОЗУ";
+                                ram = gb.ToString("F0") + " ГБ";
                                 break;
                             }
                         }
@@ -99,7 +99,7 @@ namespace DerrtyOptimizer
             if (cpu.Length > 0) parts.Add(cpu);
             if (ram.Length > 0) parts.Add(ram);
             if (win.Length > 0) parts.Add(win);
-            QuickHwLine = string.Join("  \u2022  ", parts.ToArray());
+            QuickHwLine = string.Join(" \u2022 ", parts.ToArray());
         }
 
         // ==================== СИСТЕМНЫЕ УТИЛИТЫ ====================
