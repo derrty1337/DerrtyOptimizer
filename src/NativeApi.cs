@@ -7,8 +7,11 @@ namespace DerrtyOptimizer
 {
     static partial class UiCore
     {
+        private const int STD_INPUT_HANDLE = -10;
         private const int STD_OUTPUT_HANDLE = -11;
         private const uint ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004u;
+        private const uint ENABLE_QUICK_EDIT_MODE = 0x0040u;
+        private const uint ENABLE_EXTENDED_FLAGS = 0x0080u;
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr GetStdHandle(int nStdHandle);
@@ -47,6 +50,9 @@ namespace DerrtyOptimizer
 
         private const int SYSTEM_MEMORY_LIST_INFORMATION = 80;
         private const int MEMORY_PURGE_STANDBY_LIST      = 4;
+        private const int SYSTEM_POWER_CAPABILITIES_INFO = 4;
+        private const uint SYSTEM_POWER_CAPABILITIES_LEN = 76u;
+        private const int AOAC_FIELD_OFFSET              = 20;
         private const int STATUS_INFO_LENGTH_MISMATCH    = unchecked((int)0xC0000004);
 
         [StructLayout(LayoutKind.Sequential)]
@@ -130,6 +136,45 @@ namespace DerrtyOptimizer
             int SystemInformationClass,
             ref int SystemInformation,
             int SystemInformationLength);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint CallNtPowerInformation(
+            int InformationLevel,
+            IntPtr lpInputBuffer,
+            uint nInputBufferSize,
+            IntPtr lpOutputBuffer,
+            uint nOutputBufferSize);
+
+        public static bool TryDetectModernStandby(out bool isModernStandby)
+        {
+            isModernStandby = false;
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                buf = Marshal.AllocHGlobal((int)SYSTEM_POWER_CAPABILITIES_LEN);
+                uint status = CallNtPowerInformation(
+                    SYSTEM_POWER_CAPABILITIES_INFO,
+                    IntPtr.Zero,
+                    0u,
+                    buf,
+                    SYSTEM_POWER_CAPABILITIES_LEN);
+                if (status != 0u) return false;
+
+                isModernStandby = (Marshal.ReadByte(buf, AOAC_FIELD_OFFSET) != 0);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (buf != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(buf);
+                }
+            }
+        }
 
         public static int GetRamUsagePercent()
         {
@@ -416,6 +461,7 @@ namespace DerrtyOptimizer
     partial class Program
     {
         const uint POWER_ATTRIBUTE_HIDE      = 0x00000001u;
+        const uint POWER_ATTRIBUTE_SHOW_AOAC = 0x00000002u;
         const uint GENERIC_READ              = 0x80000000u;
         const uint FILE_SHARE_READ           = 0x00000001u;
         const uint FILE_SHARE_WRITE          = 0x00000002u;

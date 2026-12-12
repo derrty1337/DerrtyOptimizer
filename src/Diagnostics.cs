@@ -185,11 +185,17 @@ namespace DerrtyOptimizer
 
         static bool DetectModernStandby()
         {
+            bool s0ix;
+            if (NativeApi.TryDetectModernStandby(out s0ix))
+            {
+                return s0ix;
+            }
+
             int code;
             string raw = RunCmdEx(ExePowerCfg, "/a", 8000, out code);
             if (code != 0 || string.IsNullOrEmpty(raw)) return false;
 
-            string[] lines = raw.Split(new char[] { '\r', '\n' });
+            string[] lines = raw.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
             bool inFirstBlock = false;
             for (int i = 0; i < lines.Length; i++)
             {
@@ -200,7 +206,7 @@ namespace DerrtyOptimizer
                     continue;
                 }
                 inFirstBlock = true;
-                if (Regex.IsMatch(t, @"\(S0\b", RegexOptions.IgnoreCase))
+                if (Regex.IsMatch(t, @"\([^)]*\bS0\b", RegexOptions.IgnoreCase))
                 {
                     return true;
                 }
@@ -482,9 +488,10 @@ namespace DerrtyOptimizer
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "  Сохранить полный отчёт ПК в .txt (на Рабочий стол)", UiCore.TEXT_PRIMARY, false);
                 UiCore.WriteLine("    [0]  Назад в меню", UiCore.TEXT_SECONDARY, false);
 
-                UiCore.WritePrompt("Выбор [0-1]");
-                string rawCh = Console.ReadLine();
-                if (rawCh == null) return;
+                UiCore.WritePrompt("Выбор [0-1] | Esc \u2014 назад");
+                bool escaped;
+                string rawCh = ReadLineOrEsc(out escaped);
+                if (escaped || rawCh == null) return;
                 string ch = rawCh.Trim();
 
                 if (ch == "1")
@@ -908,14 +915,13 @@ namespace DerrtyOptimizer
             UiCore.WriteLine("  Этап 2: SFC /scannow        — проверяет и восстанавливает системные файлы.", UiCore.TEXT_PRIMARY, false);
 
             List<AdviceItem> tips = new List<AdviceItem>();
-            tips.Add(MakeTip("КОГДА ЗАПУСКАТЬ", Accent, "Жми Y, если Windows подтормаживает, вылетают ошибки, синие экраны или не ставятся обновления."));
-            tips.Add(MakeTip("ВРЕМЯ", ConsoleColor.Yellow, "Проверка займёт 5-10 минут и требует интернет. Пауза полоски на 62.3% — это норма, просто подожди."));
-            tips.Add(MakeTip("ЕСЛИ ВСЁ ОК", ConsoleColor.Green, "Если система работает стабильно — просто так гонять проверку не нужно, нажми N."));
+            tips.Add(MakeTip("КОГДА ЗАПУСКАТЬ", Accent, "Выбери [ Да ], если Windows подтормаживает, вылетают ошибки, синие экраны или не ставятся обновления."));
+            tips.Add(MakeTip("ВРЕМЯ", ConsoleColor.Yellow, "Проверка займёт 5-10 минут и требует интернет. Пауза полоски на 62.3% \u2014 это норма, просто подожди."));
+            tips.Add(MakeTip("ЕСЛИ ВСЁ ОК", ConsoleColor.Green, "Если система работает стабильно \u2014 просто так гонять проверку не нужно, выбери [ Нет ] (Enter или Esc)."));
             DrawAdviceBox("СОВЕТ", tips);
 
             UiCore.WriteEmptyLine();
-            UiCore.WriteInlinePrompt("Запустить DISM + SFC сейчас? [Y/N]: ");
-            if (!IsYesInput(Console.ReadLine()))
+            if (!UiCore.PromptConfirm("Запустить DISM + SFC сейчас?", false, false))
             {
                 Pause();
                 return;

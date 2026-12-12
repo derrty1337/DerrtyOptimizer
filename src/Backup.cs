@@ -54,10 +54,12 @@ namespace DerrtyOptimizer
             tips.Add(MakeTip("ТОЧКА WINDOWS", Accent, "Нажми [2] перед установкой новых драйверов или крупных обновлений — это полная страховка всей системы."));
             DrawAdviceBox("СОВЕТ", tips);
 
-            UiCore.WritePrompt("Выбор");
-            string rawCh = Console.ReadLine();
-            if (rawCh == null) return;
+            UiCore.WritePrompt("Выбор | Esc \u2014 назад");
+            bool escaped;
+            string rawCh = ReadLineOrEsc(out escaped);
+            if (escaped || rawCh == null) return;
             string ch = rawCh.Trim();
+            if (ch == "0" || ch.Length == 0) return;
 
             if (ch == "1")
             {
@@ -73,24 +75,33 @@ namespace DerrtyOptimizer
                 }
                 else
                 {
-                    int restored, errors, msiMissing;
-                    RestoreBackup(out restored, out errors, out msiMissing);
                     UiCore.WriteEmptyLine();
-                    if (restored > 0 && errors == 0)
+                    UiCore.WriteLine("  [!] Будут восстановлены исходные параметры реестра, питания и MSI из бэкапа.", UiCore.SEM_WARN, true);
+                    if (!UiCore.PromptConfirm("Выполнить полный откат настроек оптимизатора?", false, true))
                     {
-                        UiCore.WriteLine(string.Format("  Успешно восстановлено параметров: {0}. Перезагрузи систему для полного применения.", restored), UiCore.SEM_OK, true);
-                    }
-                    else if (restored > 0)
-                    {
-                        UiCore.WriteLine(string.Format("  Восстановлено: {0}, ошибок: {1}. Перезагрузи систему.", restored, errors), UiCore.SEM_WARN, true);
+                        UiCore.WriteLine("  Отменено. Ничего не изменено.", UiCore.TEXT_SECONDARY, false);
                     }
                     else
                     {
-                        UiCore.WriteLine("  Не удалось восстановить параметры (ошибок: " + errors + ").", UiCore.SEM_ERR, true);
-                    }
-                    if (msiMissing > 0)
-                    {
-                        UiCore.WriteLine("  Пропущено PCI-устройств из бэкапа MSI (нет в системе): " + msiMissing + ".", UiCore.TEXT_SECONDARY, false);
+                        int restored, errors, msiMissing;
+                        RestoreBackup(out restored, out errors, out msiMissing);
+                        UiCore.WriteEmptyLine();
+                        if (restored > 0 && errors == 0)
+                        {
+                            UiCore.WriteLine(string.Format("  Успешно восстановлено параметров: {0}. Перезагрузи систему для полного применения.", restored), UiCore.SEM_OK, true);
+                        }
+                        else if (restored > 0)
+                        {
+                            UiCore.WriteLine(string.Format("  Восстановлено: {0}, ошибок: {1}. Перезагрузи систему.", restored, errors), UiCore.SEM_WARN, true);
+                        }
+                        else
+                        {
+                            UiCore.WriteLine("  Не удалось восстановить параметры (ошибок: " + errors + ").", UiCore.SEM_ERR, true);
+                        }
+                        if (msiMissing > 0)
+                        {
+                            UiCore.WriteLine("  Пропущено PCI-устройств из бэкапа MSI (нет в системе): " + msiMissing + ".", UiCore.TEXT_SECONDARY, false);
+                        }
                     }
                 }
             }
@@ -132,15 +143,24 @@ namespace DerrtyOptimizer
             }
             else if (ch == "3" && canRepairAcl)
             {
-                string repErr;
                 UiCore.WriteEmptyLine();
-                if (TryRepairBackupAcl(out repErr))
+                UiCore.WriteLine("  [!] Права доступа (ACL) папки и файлов бэкапа будут сброшены на Administrators/SYSTEM.", UiCore.SEM_WARN, true);
+                if (!UiCore.PromptConfirm("Починить права доступа (ACL) папки бэкапа сейчас?", false, true))
                 {
-                    UiCore.WriteLine("  Права доступа (ACL) папки и файла бэкапа успешно исправлены!", UiCore.SEM_OK, true);
+                    UiCore.WriteLine("  Отменено. Ничего не изменено.", UiCore.TEXT_SECONDARY, false);
                 }
                 else
                 {
-                    UiCore.WriteLine("  Не удалось починить права доступа: " + repErr, UiCore.SEM_ERR, true);
+                    string repErr;
+                    UiCore.WriteEmptyLine();
+                    if (TryRepairBackupAcl(out repErr))
+                    {
+                        UiCore.WriteLine("  Права доступа (ACL) папки и файла бэкапа успешно исправлены!", UiCore.SEM_OK, true);
+                    }
+                    else
+                    {
+                        UiCore.WriteLine("  Не удалось починить права доступа: " + repErr, UiCore.SEM_ERR, true);
+                    }
                 }
             }
 
@@ -446,6 +466,7 @@ namespace DerrtyOptimizer
                     ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                     ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                     Directory.CreateDirectory(BackupDir, ds);
+                    Directory.SetAccessControl(BackupDir, ds);
                 }
 
                 if (ValidateProtectedFileSecurity(filePath, fileLabel, out error))
@@ -458,8 +479,7 @@ namespace DerrtyOptimizer
                     UiCore.WriteEmptyLine();
                     UiCore.WriteLine("  [!] " + error + ".", UiCore.SEM_WARN, true);
                     UiCore.WriteLine("      Владелец \u2014 Администратор/SYSTEM, права ACL можно безопасно исправить.", UiCore.SEM_WARN, false);
-                    UiCore.WriteInlinePrompt("Починить права доступа (ACL) папки/файла " + fileLabel + " сейчас? [Y/N]: ");
-                    if (IsYesInput(Console.ReadLine()))
+                    if (UiCore.PromptConfirm("Починить права доступа (ACL) папки/файла " + fileLabel + " сейчас?", false, true))
                     {
                         string repErr;
                         if (TryRepairProtectedFileAcl(filePath, fileLabel, out repErr))
@@ -549,6 +569,7 @@ namespace DerrtyOptimizer
                     ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                     ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                     Directory.CreateDirectory(BackupDir, ds);
+                    Directory.SetAccessControl(BackupDir, ds);
                 }
                 return ValidateExistingBackupSecurity(out error);
             }
@@ -734,8 +755,7 @@ namespace DerrtyOptimizer
                 UiCore.WriteEmptyLine();
                 UiCore.WriteLine("  [!] " + secErr + ".", UiCore.SEM_WARN, true);
                 UiCore.WriteLine("      Владелец \u2014 Администратор/SYSTEM, права ACL можно безопасно исправить.", UiCore.SEM_WARN, false);
-                UiCore.WriteInlinePrompt("Починить права доступа (ACL) папки бэкапа сейчас? [Y/N]: ");
-                if (IsYesInput(Console.ReadLine()))
+                if (UiCore.PromptConfirm("Починить права доступа (ACL) папки бэкапа сейчас?", false, true))
                 {
                     string repErr;
                     if (TryRepairBackupAcl(out repErr))
@@ -1167,6 +1187,15 @@ namespace DerrtyOptimizer
                     sw.Flush();
                     fs.Flush(true);
                 }
+
+                SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                FileSecurity fsec = new FileSecurity();
+                fsec.SetOwner(admins);
+                fsec.SetAccessRuleProtection(true, false);
+                fsec.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+                fsec.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+                File.SetAccessControl(tmpPath, fsec);
 
                 if (File.Exists(BackupPath))
                 {

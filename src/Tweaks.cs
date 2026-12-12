@@ -188,9 +188,10 @@ namespace DerrtyOptimizer
                 }
                 DrawAdviceBox("ЧТО ВЫБРАТЬ", tips);
 
-                UiCore.WritePrompt("Выберите режим [0-2]");
-                string rawCh = Console.ReadLine();
-                if (rawCh == null) return;
+                UiCore.WritePrompt("Выберите режим [0-2] | Esc \u2014 назад");
+                bool escaped;
+                string rawCh = ReadLineOrEsc(out escaped);
+                if (escaped || rawCh == null) return;
                 string ch = rawCh.Trim();
 
                 if (ch == "1")
@@ -257,20 +258,19 @@ namespace DerrtyOptimizer
             }
 
             List<AdviceItem> applyTips = new List<AdviceItem>();
-            applyTips.Add(MakeTip("ЧТО НАЖАТЬ", ConsoleColor.Green, "Жми Y для применения. Программа сама сохранит исходное состояние в защищённый бэкап (откат в пункте [10])."));
+            applyTips.Add(MakeTip("ЧТО НАЖАТЬ", ConsoleColor.Green, "Выбери [ Да ] (1/Y/Д) для применения. Программа сама сохранит исходное состояние в защищённый бэкап (откат в пункте [10])."));
             if (IsLaptopProtected() || HasModernStandby)
             {
                 applyTips.Add(MakeTip("ЗАЩИТА СНА", ConsoleColor.Yellow, "Modern Standby (PCIe ASPM / USB) и параметры от батареи (DC) не затрагиваются."));
             }
             if (isProGaming && DetectedLaptop && ForceDesktopOverride)
             {
-                applyTips.Add(MakeTip("ВНИМАНИЕ", ConsoleColor.Yellow, "Обнаружен ноутбук, но вы подтвердили режим DESKTOP — настройки ПК применяются по вашему выбору."));
+                applyTips.Add(MakeTip("ВНИМАНИЕ", ConsoleColor.Yellow, "Обнаружен ноутбук, но вы подтвердили режим DESKTOP \u2014 настройки ПК применяются по вашему выбору."));
             }
             DrawAdviceBox("СОВЕТ", applyTips);
 
             UiCore.WriteEmptyLine();
-            UiCore.WriteInlinePrompt("Применить режим " + profileName + "? [Y/N]: ");
-            if (!IsYesInput(Console.ReadLine()))
+            if (!UiCore.PromptConfirm("Применить режим " + profileName + "?", false, false))
             {
                 UiCore.WriteLine("  Отменено. Ничего не изменено.", UiCore.TEXT_SECONDARY, false);
                 Pause();
@@ -353,8 +353,7 @@ namespace DerrtyOptimizer
         static void OfferQuickTempClean()
         {
             UiCore.WriteEmptyLine();
-            UiCore.WriteInlinePrompt("Заодно очистить старые временные файлы (>24 ч. в Temp)? [Y/N]: ");
-            if (IsYesInput(Console.ReadLine()))
+            if (UiCore.PromptConfirm("Заодно очистить старые временные файлы (>24 ч. в Temp)?", false, false))
             {
                 long freedBytes = 0;
                 int deletedFiles = 0;
@@ -568,7 +567,7 @@ namespace DerrtyOptimizer
             Guid sub = GUID_SUB_CPU;
             Guid set = GUID_SET_BOOST;
             uint curAttrs = PowerReadSettingAttributes(ref sub, ref set);
-            uint newAttrs = curAttrs & ~POWER_ATTRIBUTE_HIDE;
+            uint newAttrs = (curAttrs & ~POWER_ATTRIBUTE_HIDE) | POWER_ATTRIBUTE_SHOW_AOAC;
             uint err = PowerWriteSettingAttributes(ref sub, ref set, newAttrs);
             if (err != 0)
             {
@@ -615,12 +614,11 @@ namespace DerrtyOptimizer
 
             List<AdviceItem> tips = new List<AdviceItem>();
             tips.Add(MakeTip("ЧТО УДАЛИТСЯ", ConsoleColor.Green, "Только старый временный мусор Windows. Игры, кэш шейдеров, свежие установщики и личные файлы не пострадают."));
-            tips.Add(MakeTip("КОГДА ЧИСТИТЬ", Accent, "Запускай раз в 2-4 недели. Перед нажатием Y лучше закрыть браузер и игры, чтобы очистилось больше файлов."));
+            tips.Add(MakeTip("КОГДА ЧИСТИТЬ", Accent, "Запускай раз в 2-4 недели. Перед подтверждением лучше закрыть браузер и игры, чтобы очистилось больше файлов."));
             DrawAdviceBox("СОВЕТ", tips);
 
             UiCore.WriteEmptyLine();
-            UiCore.WriteInlinePrompt("Начать очистку? [Y/N]: ");
-            if (!IsYesInput(Console.ReadLine()))
+            if (!UiCore.PromptConfirm("Начать очистку?", false, false))
             {
                 Pause();
                 return;
@@ -978,21 +976,29 @@ namespace DerrtyOptimizer
                             else
                             {
                                 st.HasEnum = false;
-                                if (pType == "enum")
+                                bool isNumericType =
+                                    pType == "int" ||
+                                    pType == "long" ||
+                                    pType == "dword" ||
+                                    pType == "word";
+                                object minObj = paramKey.GetValue("min", null);
+                                object maxObj = paramKey.GetValue("max", null);
+                                object baseObj = paramKey.GetValue("base", null);
+                                NumberStyles ns = (baseObj != null && baseObj.ToString().Trim() == "16")
+                                    ? NumberStyles.HexNumber
+                                    : NumberStyles.Integer;
+                                int minVal, maxVal;
+                                if (isNumericType && minObj != null && maxObj != null &&
+                                    int.TryParse(minObj.ToString().Trim(), ns, CultureInfo.InvariantCulture, out minVal) &&
+                                    int.TryParse(maxObj.ToString().Trim(), ns, CultureInfo.InvariantCulture, out maxVal))
                                 {
-                                    st.SupportsZero = false;
-                                    st.SupportsOne = false;
+                                    st.SupportsZero = (0 >= minVal && 0 <= maxVal);
+                                    st.SupportsOne = (1 >= minVal && 1 <= maxVal);
                                 }
                                 else
                                 {
-                                    int minVal = int.MinValue;
-                                    int maxVal = int.MaxValue;
-                                    object minObj = paramKey.GetValue("min", null);
-                                    object maxObj = paramKey.GetValue("max", null);
-                                    if (minObj != null) int.TryParse(minObj.ToString().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out minVal);
-                                    if (maxObj != null) int.TryParse(maxObj.ToString().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out maxVal);
-                                    st.SupportsZero = (0 >= minVal && 0 <= maxVal);
-                                    st.SupportsOne = (1 >= minVal && 1 <= maxVal);
+                                    st.SupportsZero = false;
+                                    st.SupportsOne = false;
                                 }
                             }
                         }
@@ -1307,10 +1313,7 @@ namespace DerrtyOptimizer
                 UiCore.WriteEmptyLine();
                 UiCore.WriteLine("  [!] ВНИМАНИЕ: Выбран Wi-Fi адаптер (\u00AB" + UiCore.TruncatePlain(nic.Name, 36) + "\u00BB).", UiCore.SEM_WARN, true);
                 UiCore.WriteLine("      Отключать модерацию на Wi-Fi не рекомендуется (рост нагрузки ЦП/джиттера).", UiCore.SEM_WARN, false);
-                UiCore.WriteInlinePrompt("Всё равно отключить *InterruptModeration на Wi-Fi? [Y/Д \u2014 да, N \u2014 отмена]: ");
-                bool confEsc;
-                string confRaw = ReadLineOrEsc(out confEsc);
-                if (confEsc || !IsYesInput(confRaw))
+                if (!UiCore.PromptConfirm("Всё равно отключить *InterruptModeration на Wi-Fi?", false, true))
                 {
                     AddNicResult(resultRows, UiCore.SEM_WARN, "Отменено: *InterruptModeration на Wi-Fi не изменялся.");
                     return;
@@ -1730,12 +1733,11 @@ namespace DerrtyOptimizer
             {
                 tips.Add(MakeTip("СЕТЬ", ConsoleColor.Red, "Сервер 1.1.1.1 не отвечает \u2014 проверь подключение к интернету или брандмауэр."));
             }
-            tips.Add(MakeTip("СБРОС DNS", Accent, "Нажми Y, если сайты открываются долго или игра не пускает на сервер. Это безопасно и занимает секунду."));
+            tips.Add(MakeTip("СБРОС DNS", Accent, "Выбери [ Да ], если сайты открываются долго или игра не пускает на сервер. Это безопасно и занимает секунду."));
             DrawAdviceBox("СОВЕТ", tips);
 
             UiCore.WriteEmptyLine();
-            UiCore.WriteInlinePrompt("Сбросить кэш DNS (ipconfig /flushdns)? [Y/N]: ");
-            if (IsYesInput(Console.ReadLine()))
+            if (UiCore.PromptConfirm("Сбросить кэш DNS (ipconfig /flushdns)?", false, false))
             {
                 string flushOut = TrimLinesRight(RunCmd(ExeIpConfig, "/flushdns"));
                 string[] fLines = flushOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
@@ -2105,12 +2107,12 @@ namespace DerrtyOptimizer
                 UiCore.FlushFrame(sb);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
-                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Номер (3) или список (2, 5) \u2014 переключить автозагрузку. W \u2014 Игровой сторож (Game Watchdog + FSO). 0 / Esc \u2014 назад."));
+                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Номер (3) или список (2, 5) \u2014 переключить автозагрузку. W/\u0426 \u2014 Игровой сторож (Game Watchdog + FSO). 0 / Esc \u2014 назад."));
                 tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "Ключи реестра и ярлыки не удаляются \u2014 используется штатный StartupApproved (полная синхронизация с Диспетчером задач)."));
-                tips.Add(MakeTip("СИСТЕМА", ConsoleColor.Yellow, "Элементы [СИСТЕМА] (защита, аудио, GPU, тачпад) защищены дополнительным подтверждением Y/Д перед отключением."));
+                tips.Add(MakeTip("СИСТЕМА", ConsoleColor.Yellow, "Элементы [СИСТЕМА] (защита, аудио, GPU, тачпад) защищены дополнительным подтверждением перед отключением."));
                 DrawAdviceBox("СОВЕТ", tips);
 
-                UiCore.WritePrompt("Номера (2, 5) | W \u2014 Game Watchdog | 0 / Esc \u2014 назад");
+                UiCore.WritePrompt("Номера (2, 5) | W/\u0426 \u2014 Game Watchdog | 0 / Esc \u2014 назад");
                 bool escaped;
                 string rawInput = ReadLineOrEsc(out escaped);
                 if (escaped || rawInput == null)
@@ -2128,8 +2130,7 @@ namespace DerrtyOptimizer
                     statusBanner = "";
                     continue;
                 }
-                if (trimmed.Equals("w", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.Equals("\u0446", StringComparison.OrdinalIgnoreCase))
+                if (trimmed.Length == 1 && UiCore.NormalizeStartupCommand(trimmed[0]) == 'w')
                 {
                     MenuGameWatchdog();
                     statusBanner = "";
@@ -2188,11 +2189,8 @@ namespace DerrtyOptimizer
                     if (!targetEnable && target.IsSystem)
                     {
                         UiCore.WriteEmptyLine();
-                        UiCore.WriteLine("  [!] «" + target.Name + "» помечен как [СИСТЕМА] (защита или драйвер).", UiCore.SEM_WARN, true);
-                        UiCore.WriteInlinePrompt("Отключить этот системный элемент? [Y/Д — да, любая другая — отмена]: ");
-                        bool confEsc;
-                        string confRaw = ReadLineOrEsc(out confEsc);
-                        if (confEsc || !IsYesInput(confRaw))
+                        UiCore.WriteLine("  [!] \u00AB" + target.Name + "\u00BB помечен как [СИСТЕМА] (защита или драйвер).", UiCore.SEM_WARN, true);
+                        if (!UiCore.PromptConfirm("Отключить этот системный элемент?", false, true))
                         {
                             skippedList.Add(target.Name);
                             continue;
@@ -3023,8 +3021,8 @@ namespace DerrtyOptimizer
             UiCore.WriteLine("    [0] Назад в меню Watchdog", UiCore.TEXT_SECONDARY, false);
 
             string pText = (running.Count > 0)
-                ? string.Format("Номер [1-{0}] | P \u2014 путь вручную | 0 / Esc \u2014 назад", running.Count)
-                : "P \u2014 путь вручную | 0 / Esc \u2014 назад";
+                ? string.Format("Номер [1-{0}] | P/\u041F/\u0417 \u2014 путь вручную | 0 / Esc \u2014 назад", running.Count)
+                : "P/\u041F/\u0417 \u2014 путь вручную | 0 / Esc \u2014 назад";
             UiCore.WritePrompt(pText);
 
             bool escaped;
@@ -3033,8 +3031,7 @@ namespace DerrtyOptimizer
             string trim = raw.Trim();
             if (trim == "0" || trim.Length == 0) return;
 
-            if (trim.Equals("p", StringComparison.OrdinalIgnoreCase) ||
-                trim.Equals("\u0437", StringComparison.OrdinalIgnoreCase))
+            if (trim.Length == 1 && UiCore.NormalizeWatchdogFsoCommand(trim[0]) == 'p')
             {
                 UiCore.WriteEmptyLine();
                 UiCore.WriteInlinePrompt("Полный путь к .exe (Esc \u2014 отмена): ");
@@ -3332,7 +3329,9 @@ namespace DerrtyOptimizer
                         {
                             ConsoleKeyInfo ki = Console.ReadKey(true);
                             if (IsIgnoredSystemKey(ki.Key)) continue;
-                            if (ki.Key == ConsoleKey.Escape || ki.Key == ConsoleKey.Q)
+                            bool hasCtrlOrAlt = (ki.Modifiers & (ConsoleModifiers.Control | ConsoleModifiers.Alt)) != 0;
+                            if (ki.Key == ConsoleKey.Escape ||
+                                (!hasCtrlOrAlt && UiCore.NormalizeWatchdogLiveCommand(ki.KeyChar) == 'q'))
                             {
                                 return;
                             }
@@ -3357,7 +3356,8 @@ namespace DerrtyOptimizer
                         UiTheme theme = UiCore.CurrentTheme;
                         StringBuilder sb = new StringBuilder(6144);
 
-                        if (firstFrame || resized || !UiCore.TrueColorEnabled)
+                        bool overflowsWindow = (17 + rows.Count >= curH);
+                        if (firstFrame || resized || overflowsWindow || !UiCore.TrueColorEnabled)
                         {
                             UiCore.BeginFrame(sb, 4, false);
                             firstFrame = false;
@@ -3384,7 +3384,7 @@ namespace DerrtyOptimizer
                         string subInfo = string.Format("  Приоритет: High  \u2022  {0}  \u2022  Активных: {1}  \u2022  {2}",
                             affTag, activeCount, DateTime.Now.ToString("HH:mm:ss"));
                         UiCore.AppendPanelRow(sb, theme, UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(subInfo, 80));
-                        UiCore.AppendHudBottom(sb, theme, "Esc / Q", "Остановить и выйти", "WATCHDOG LIVE");
+                        UiCore.AppendHudBottom(sb, theme, "Esc / Q / \u0419", "Остановить и выйти", "WATCHDOG LIVE");
                         sb.Append(UiCore.CanvasEol());
 
                         // Таблица Watchdog (внутренняя ширина 82: 1+18+1+7+1+10+1+10+1+10+1+19 = 80)
@@ -3418,7 +3418,7 @@ namespace DerrtyOptimizer
                         sb.Append(UiCore.CanvasEol());
                         sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
                         sb.Append(UiCore.LeftMargin() + "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
-                            "Наблюдение работает только пока открыт этот экран. Нажми Esc или Q для выхода.");
+                            "Наблюдение работает только пока открыт этот экран. Нажми Esc, Q или \u0419 для выхода.");
                         sb.Append(UiCore.CanvasEol());
 
                         if (UiCore.TrueColorEnabled)
@@ -4075,12 +4075,9 @@ namespace DerrtyOptimizer
             if (target == 0 && d.IsCritical)
             {
                 UiCore.WriteEmptyLine();
-                UiCore.WriteLine("  [!] РИСК: «" + UiCore.TruncatePlain(d.Name, 50) + "» — контроллер хранения / USB xHCI.", UiCore.SEM_ERR, true);
+                UiCore.WriteLine("  [!] РИСК: \u00AB" + UiCore.TruncatePlain(d.Name, 50) + "\u00BB \u2014 контроллер хранения / USB xHCI.", UiCore.SEM_ERR, true);
                 UiCore.WriteLine("      Отключение MSI может вызвать отвал диска/USB или незагружаемую Windows.", UiCore.SEM_ERR, true);
-                UiCore.WriteInlinePrompt("Всё равно отключить MSI? [Y/Д — да, любая другая — отмена]: ");
-                bool confEsc;
-                string confRaw = ReadLineOrEsc(out confEsc);
-                if (confEsc || !IsYesInput(confRaw))
+                if (!UiCore.PromptConfirm("Всё равно отключить MSI?", false, true))
                 {
                     AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
                     return;
@@ -4410,10 +4407,7 @@ namespace DerrtyOptimizer
                     UiCore.WriteLine("  [!] ВНИМАНИЕ: выбрано Ядро 0 (CPU " + logicalCpu + ") \u2014 системное ядро таймеров и DPC Windows.", warnStorage ? UiCore.SEM_ERR : UiCore.SEM_WARN, true);
                     UiCore.WriteLine("      Привязка устройств к Ядру 0 обычно увеличивает задержки прерываний.", warnStorage ? UiCore.SEM_ERR : UiCore.SEM_WARN, false);
                 }
-                UiCore.WriteInlinePrompt("Всё равно привязать прерывания к Ядру " + coreIdx + "? [Y/Д \u2014 да, любая другая \u2014 отмена]: ");
-                bool confEsc;
-                string confRaw = ReadLineOrEsc(out confEsc);
-                if (confEsc || !IsYesInput(confRaw))
+                if (!UiCore.PromptConfirm("Всё равно привязать прерывания к Ядру " + coreIdx + "?", false, true))
                 {
                     AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
                     return;
@@ -4551,12 +4545,12 @@ namespace DerrtyOptimizer
                 UiCore.FlushFrame(sb);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
-                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Номер (1, 3) \u2014 MSI ВКЛ/ВЫКЛ. p N (п N) \u2014 приоритет. a N (а N) \u2014 привязка к физ. ядру ЦП (Affinity). 0 / Esc \u2014 назад."));
+                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Номер (1, 3) \u2014 MSI ВКЛ/ВЫКЛ. p/\u043F/\u0437 N \u2014 приоритет. a/\u0430/\u0444 N \u2014 привязка к физ. ядру ЦП (Affinity). 0 / Esc \u2014 назад."));
                 tips.Add(MakeTip("AFFINITY", ConsoleColor.Cyan, "GPU/Сеть/USB иногда разводят по отдельным свободным ядрам (не Ядро 0). Для отмены привязки выбери [0] Авто или откат в [10]."));
-                tips.Add(MakeTip("РИСК", ConsoleColor.Yellow, "NVMe/SATA/USB xHCI критичны: отключение MSI и привязка контроллеров хранения (или выбор Ядра 0) требуют подтверждения Y/Д."));
+                tips.Add(MakeTip("РИСК", ConsoleColor.Yellow, "NVMe/SATA/USB xHCI критичны: отключение MSI и привязка контроллеров хранения (или выбор Ядра 0) требуют подтверждения."));
                 DrawAdviceBox("СОВЕТ", tips);
 
-                UiCore.WritePrompt("MSI (1, 3) | p N \u2014 приор. | a N \u2014 ядро | 0 / Esc \u2014 назад");
+                UiCore.WritePrompt("MSI (1, 3) | p/\u043F/\u0437 N \u2014 приор. | a/\u0430/\u0444 N \u2014 ядро | 0 / Esc \u2014 назад");
                 bool escaped;
                 string rawInput = ReadLineOrEsc(out escaped);
                 if (escaped || rawInput == null)
@@ -4576,8 +4570,8 @@ namespace DerrtyOptimizer
                     continue;
                 }
 
-                string lower = trimmed.ToLowerInvariant();
-                if (lower[0] == 'p' || lower[0] == '\u043F')
+                char msiCmd = UiCore.NormalizeMsiCommand(trimmed[0]);
+                if (msiCmd == 'p')
                 {
                     if (devices.Count == 0)
                     {
@@ -4599,7 +4593,7 @@ namespace DerrtyOptimizer
                     continue;
                 }
 
-                if (lower[0] == 'a' || lower[0] == '\u0430')
+                if (msiCmd == 'a')
                 {
                     if (devices.Count == 0)
                     {
@@ -4663,7 +4657,7 @@ namespace DerrtyOptimizer
                     else
                     {
                         AddMsiResult(resultRows, UiCore.SEM_ERR,
-                            "Неверный ввод. Введи номера от 1 до " + devices.Count + " (или p N, a N, 0 / Esc).");
+                            "Неверный ввод. Введи номера от 1 до " + devices.Count + " (или p/\u043F/\u0437 N, a/\u0430/\u0444 N, 0 / Esc).");
                     }
                     continue;
                 }
@@ -5039,6 +5033,10 @@ namespace DerrtyOptimizer
                 Guid sub = GUID_SUB_CPU;
                 Guid set = GUID_SET_BOOST;
                 uint attrs = PowerReadSettingAttributes(ref sub, ref set);
+                if (HasModernStandby)
+                {
+                    return (attrs & POWER_ATTRIBUTE_HIDE) == 0 && (attrs & POWER_ATTRIBUTE_SHOW_AOAC) != 0;
+                }
                 return (attrs & POWER_ATTRIBUTE_HIDE) == 0;
             }
             catch

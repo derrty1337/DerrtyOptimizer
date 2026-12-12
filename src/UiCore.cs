@@ -110,6 +110,16 @@ namespace DerrtyOptimizer
         public int CardInnerCol;
     }
 
+    enum ConfirmKeyAction
+    {
+        Ignore,
+        Toggle,
+        AcceptSelected,
+        Confirm,
+        Cancel,
+        CancelWithRuNHint
+    }
+
     static partial class UiCore
     {
         private static readonly Regex AnsiRegex = new Regex("\u001b\\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);
@@ -192,6 +202,10 @@ namespace DerrtyOptimizer
         public static readonly Rgb SEM_ERR     = new Rgb(244, 63, 94);
         public static readonly Rgb SEM_INFO    = new Rgb(56, 189, 248);
         public static readonly Rgb RAM_CRIT_HI = new Rgb(255, 60, 90);
+
+        // Фоны интерактивных кнопок подтверждения (PromptConfirm)
+        public static readonly Rgb BTN_DANGER_BG  = new Rgb(74, 22, 34);
+        public static readonly Rgb BTN_NEUTRAL_BG = new Rgb(42, 52, 70);
 
         // 4 однотоновые гармоничные темы на едином металлическом корпусе
         public static readonly UiTheme ThemeStartHub = new UiTheme(
@@ -351,10 +365,15 @@ namespace DerrtyOptimizer
         }
 
         public static bool TrueColorEnabled = false;
+        public static volatile bool ConsoleExiting = false;
         public static UiTheme CurrentTheme = ThemeStartHub;
 
         public static int CurrentPadLeft = 0;
         public static bool CurrentDrawShadow = false;
+
+        private static IntPtr SavedStdInHandle = IntPtr.Zero;
+        private static uint SavedStdInMode = 0u;
+        private static bool HasSavedStdInMode = false;
 
         public static string VersionTag
         {
@@ -367,10 +386,55 @@ namespace DerrtyOptimizer
             }
         }
 
+        public static void DisableQuickEdit()
+        {
+            try
+            {
+                if (Console.IsInputRedirected) return;
+                IntPtr hIn = GetStdHandle(STD_INPUT_HANDLE);
+                if (hIn == IntPtr.Zero || hIn == new IntPtr(-1)) return;
+
+                uint mode;
+                if (!GetConsoleMode(hIn, out mode)) return;
+
+                if (!HasSavedStdInMode)
+                {
+                    SavedStdInHandle = hIn;
+                    SavedStdInMode = mode;
+                    HasSavedStdInMode = true;
+                }
+
+                if ((mode & ENABLE_QUICK_EDIT_MODE) != 0u)
+                {
+                    uint newMode = (mode & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS;
+                    SetConsoleMode(hIn, newMode);
+                }
+            }
+            catch { }
+        }
+
+        public static void RestoreConsoleModes()
+        {
+            try
+            {
+                if (HasSavedStdInMode && SavedStdInHandle != IntPtr.Zero && SavedStdInHandle != new IntPtr(-1))
+                {
+                    SetConsoleMode(SavedStdInHandle, SavedStdInMode);
+                }
+            }
+            catch { }
+        }
+
         public static bool EnableTrueColor()
         {
-            Console.OutputEncoding = Encoding.UTF8;
+            try
+            {
+                Console.OutputEncoding = Encoding.UTF8;
+            }
+            catch { }
             // ВАЖНО: Console.InputEncoding НЕ трогать (оставить системный OEM для кириллицы в .NET 4.8)
+
+            DisableQuickEdit();
 
             try
             {
@@ -424,9 +488,11 @@ namespace DerrtyOptimizer
 
         public static void ResetForExit()
         {
+            ConsoleExiting = true;
+            RestoreConsoleModes();
             try
             {
-                if (TrueColorEnabled) Console.Write(CURSOR_SHOW + RESET_ALL);
+                if (TrueColorEnabled) Console.Write(CURSOR_SHOW + RESET_ALL + "\r\n");
                 Console.ResetColor();
             }
             catch { }
@@ -434,6 +500,8 @@ namespace DerrtyOptimizer
 
         public static void ShutdownConsole()
         {
+            ConsoleExiting = true;
+            RestoreConsoleModes();
             try
             {
                 if (TrueColorEnabled)
@@ -857,6 +925,560 @@ namespace DerrtyOptimizer
                 Console.Write(pad + CH_DAQ + " " + promptText);
                 Console.ResetColor();
             }
+        }
+
+        // ==================== ФИЛЬТР СИСТЕМНЫХ КЛАВИШ, PROMPTCONFIRM И МАППЕР КОМАНД ====================
+        public static bool IsIgnoredSystemKey(ConsoleKey key)
+        {
+            switch (key)
+            {
+                case (ConsoleKey)0:
+                case ConsoleKey.LeftWindows:
+                case ConsoleKey.RightWindows:
+                case ConsoleKey.Applications:
+                case ConsoleKey.PrintScreen:
+                case ConsoleKey.Print:
+                case ConsoleKey.Sleep:
+                case ConsoleKey.Pause:
+                case ConsoleKey.Packet:
+                case ConsoleKey.NoName:
+                case ConsoleKey.VolumeMute:
+                case ConsoleKey.VolumeDown:
+                case ConsoleKey.VolumeUp:
+                case ConsoleKey.MediaNext:
+                case ConsoleKey.MediaPrevious:
+                case ConsoleKey.MediaStop:
+                case ConsoleKey.MediaPlay:
+                case ConsoleKey.BrowserBack:
+                case ConsoleKey.BrowserForward:
+                case ConsoleKey.BrowserRefresh:
+                case ConsoleKey.BrowserStop:
+                case ConsoleKey.BrowserSearch:
+                case ConsoleKey.BrowserFavorites:
+                case ConsoleKey.BrowserHome:
+                case ConsoleKey.LaunchMail:
+                case ConsoleKey.LaunchMediaSelect:
+                case ConsoleKey.LaunchApp1:
+                case ConsoleKey.LaunchApp2:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        public static bool IsIgnoredSystemKey(ConsoleKeyInfo key)
+        {
+            return IsIgnoredSystemKey(key.Key);
+        }
+
+        public static ConfirmKeyAction ClassifyConfirmKey(ConsoleKeyInfo key)
+        {
+            if (IsIgnoredSystemKey(key))
+            {
+                return ConfirmKeyAction.Ignore;
+            }
+
+            bool hasCtrlOrAlt = (key.Modifiers & (ConsoleModifiers.Control | ConsoleModifiers.Alt)) != 0;
+            if (hasCtrlOrAlt)
+            {
+                return ConfirmKeyAction.Ignore;
+            }
+
+            if (key.Key == ConsoleKey.Escape)
+            {
+                return ConfirmKeyAction.Cancel;
+            }
+            if (key.Key == ConsoleKey.LeftArrow || key.Key == ConsoleKey.RightArrow || key.Key == ConsoleKey.Tab)
+            {
+                return ConfirmKeyAction.Toggle;
+            }
+            if (key.Key == ConsoleKey.Enter)
+            {
+                return ConfirmKeyAction.AcceptSelected;
+            }
+
+            if (key.KeyChar == '\0')
+            {
+                return ConfirmKeyAction.Ignore;
+            }
+
+            // Буквенные клавиши разбираем строго по KeyChar (никогда по виртуальному коду латинской Y:
+            // в русской раскладке эта физическая клавиша даёт символ 'н' = Нет).
+            char ch = char.ToLowerInvariant(key.KeyChar);
+            switch (ch)
+            {
+                case '1':
+                case 'y':
+                case '\u0434': // 'д'
+                case 'l':      // физическая клавиша русской 'Д' (без коллизий)
+                    return ConfirmKeyAction.Confirm;
+
+                case '\u043D': // 'н' (безопасная отмена + подсказка)
+                    return ConfirmKeyAction.CancelWithRuNHint;
+
+                case '0':
+                case 'n':
+                case '\u0442': // 'т' (физическая клавиша 'N')
+                    return ConfirmKeyAction.Cancel;
+
+                default:
+                    return ConfirmKeyAction.Ignore;
+            }
+        }
+
+        private static string SelectConfirmHint(int availWidth, bool useUnicode)
+        {
+            string fullHint = useUnicode
+                ? "\u2190/\u2192 Enter \u2022 1/Y/\u0414 \u0414\u0430 \u2022 0/Esc/N/\u041D \u041D\u0435\u0442"
+                : "<-/-> Enter | 1/Y/\u0414 \u0414\u0430 | 0/Esc/N/\u041D \u041D\u0435\u0442";
+            if (availWidth >= 3 + fullHint.Length)
+            {
+                return fullHint;
+            }
+
+            string shortHint = useUnicode
+                ? "1/Y/\u0414 \u0414\u0430 \u2022 0/Esc/N/\u041D \u041D\u0435\u0442"
+                : "1/Y/\u0414 \u0414\u0430 | 0/Esc/N/\u041D \u041D\u0435\u0442";
+            if (availWidth >= 3 + shortHint.Length)
+            {
+                return shortHint;
+            }
+
+            return "";
+        }
+
+        public static string BuildConfirmRow(bool yesSelected, bool isDanger, int maxWidth)
+        {
+            int limit = (maxWidth > 0 && maxWidth < OUTER_WIDTH) ? maxWidth : OUTER_WIDTH;
+            UiTheme theme = CurrentTheme;
+            StringBuilder sb = new StringBuilder(256);
+
+            if (TrueColorEnabled)
+            {
+                sb.Append(Normal());
+                AppendBg(sb, theme.Canvas);
+                sb.Append("  ");
+
+                if (yesSelected)
+                {
+                    if (isDanger)
+                    {
+                        sb.Append(Bold());
+                        AppendFg(sb, SEM_ERR);
+                        sb.Append(CH_TRI);
+                        sb.Append(' ');
+                        sb.Append(Normal());
+                        AppendBg(sb, BTN_DANGER_BG);
+                        AppendFg(sb, SEM_ERR);
+                        sb.Append('[');
+                        sb.Append(Bold());
+                        AppendFg(sb, SEM_WARN);
+                        sb.Append(" \u0414\u0430 ");
+                        sb.Append(Normal());
+                        AppendBg(sb, BTN_DANGER_BG);
+                        AppendFg(sb, SEM_ERR);
+                        sb.Append(']');
+                        AppendBg(sb, theme.Canvas);
+                    }
+                    else
+                    {
+                        AppendFg(sb, theme.AccentLight);
+                        sb.Append(CH_TRI);
+                        sb.Append(' ');
+                        AppendBg(sb, theme.CardActive);
+                        AppendFg(sb, theme.AccentLight);
+                        sb.Append('[');
+                        sb.Append(Bold());
+                        AppendFg(sb, theme.Highlight);
+                        sb.Append(" \u0414\u0430 ");
+                        sb.Append(Normal());
+                        AppendBg(sb, theme.CardActive);
+                        AppendFg(sb, theme.AccentLight);
+                        sb.Append(']');
+                        AppendBg(sb, theme.Canvas);
+                    }
+                }
+                else
+                {
+                    sb.Append("  ");
+                    AppendBg(sb, theme.Card);
+                    AppendFg(sb, TEXT_DIM);
+                    sb.Append("[ \u0414\u0430 ]");
+                    AppendBg(sb, theme.Canvas);
+                }
+
+                sb.Append("  ");
+
+                if (!yesSelected)
+                {
+                    AppendFg(sb, FRAME_LIGHT);
+                    sb.Append(CH_TRI);
+                    sb.Append(' ');
+                    AppendBg(sb, BTN_NEUTRAL_BG);
+                    AppendFg(sb, FRAME_LIGHT);
+                    sb.Append('[');
+                    sb.Append(Bold());
+                    AppendFg(sb, TEXT_PRIMARY);
+                    sb.Append(" \u041D\u0435\u0442 ");
+                    sb.Append(Normal());
+                    AppendBg(sb, BTN_NEUTRAL_BG);
+                    AppendFg(sb, FRAME_LIGHT);
+                    sb.Append(']');
+                    AppendBg(sb, theme.Canvas);
+                }
+                else
+                {
+                    sb.Append("  ");
+                    AppendBg(sb, theme.Card);
+                    AppendFg(sb, TEXT_DIM);
+                    sb.Append("[ \u041D\u0435\u0442 ]");
+                    AppendBg(sb, theme.Canvas);
+                }
+
+                string hint = SelectConfirmHint(limit - 21, true);
+                if (hint.Length > 0)
+                {
+                    sb.Append("   ");
+                    AppendFg(sb, TEXT_DIM);
+                    sb.Append(hint);
+                }
+
+                sb.Append(Normal());
+                AppendBg(sb, theme.Canvas);
+                AppendFg(sb, TEXT_PRIMARY);
+            }
+            else
+            {
+                sb.Append("  ");
+                sb.Append(yesSelected ? "> [ \u0414\u0430 ]" : "  [ \u0414\u0430 ]");
+                sb.Append("  ");
+                sb.Append(!yesSelected ? "> [ \u041D\u0435\u0442 ]" : "  [ \u041D\u0435\u0442 ]");
+                string hint = SelectConfirmHint(limit - 21, false);
+                if (hint.Length > 0)
+                {
+                    sb.Append("   ");
+                    sb.Append(hint);
+                }
+            }
+
+            return sb.ToString();
+        }
+
+        private static void RenderConfirmRow(bool yesSelected, bool isDanger)
+        {
+            int winW, winH;
+            GetWindowSizeSafe(out winW, out winH);
+            string pad = LeftMargin();
+            int avail = winW - 1 - pad.Length;
+            if (avail < 21) avail = 21;
+            int maxW = (avail < OUTER_WIDTH) ? avail : OUTER_WIDTH;
+
+            if (TrueColorEnabled)
+            {
+                string row = BuildConfirmRow(yesSelected, isDanger, maxW);
+                Console.Write("\r" + Bg(BG_CANVAS) + pad + row + CLEAR_EOL);
+            }
+            else
+            {
+                Console.Write("\r" + pad + "  ");
+                if (yesSelected)
+                {
+                    Console.ForegroundColor = isDanger ? ConsoleColor.Red : CurrentTheme.FallbackAccent;
+                    Console.Write("> [ \u0414\u0430 ]");
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkGray;
+                    Console.Write("  [ \u0414\u0430 ]");
+                }
+                Console.ResetColor();
+                Console.Write("  ");
+
+                if (!yesSelected)
+                {
+                    Console.ForegroundColor = ConsoleColor.White;
+                    Console.Write("> [ \u041D\u0435\u0442 ]");
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkGray;
+                    Console.Write("  [ \u041D\u0435\u0442 ]");
+                }
+                Console.ResetColor();
+
+                string hint = SelectConfirmHint(maxW - 21, false);
+                int written = 21;
+                if (hint.Length > 0)
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkGray;
+                    Console.Write("   " + hint);
+                    Console.ResetColor();
+                    written += 3 + hint.Length;
+                }
+
+                int padClear = maxW - written;
+                if (padClear > 0)
+                {
+                    Console.Write(new string(' ', padClear));
+                }
+            }
+        }
+
+        private static void WriteConfirmRuNHint()
+        {
+            string msg = TrueColorEnabled
+                ? "  Отменено (\u00ABН\u00BB = Нет). Для подтверждения: 1, Д, Y или стрелки \u2190/\u2192 + Enter."
+                : "  Отменено (\"Н\" = Нет). Для подтверждения: 1, Д, Y или стрелки <-/-> + Enter.";
+            WriteLine(msg, TEXT_SECONDARY, false);
+        }
+
+        public static bool PromptConfirm(string question)
+        {
+            return PromptConfirm(question, false, false);
+        }
+
+        public static bool PromptConfirm(string question, bool defaultYes)
+        {
+            return PromptConfirm(question, defaultYes, false);
+        }
+
+        public static bool PromptConfirm(string question, bool defaultYes, bool isDanger)
+        {
+            if (!string.IsNullOrEmpty(question))
+            {
+                string safeQ = TruncatePlain(question, OUTER_WIDTH - 4);
+                string pad = LeftMargin();
+                if (TrueColorEnabled)
+                {
+                    Rgb chevronCol = isDanger ? SEM_WARN : CurrentTheme.AccentLight;
+                    Console.Write(
+                        Bg(BG_CANVAS) +
+                        pad +
+                        "  " +
+                        BOLD_SEQ + Fg(chevronCol) + CH_DAQ + " " +
+                        NORM_SEQ + Fg(TEXT_PRIMARY) + safeQ +
+                        CanvasEol());
+                }
+                else
+                {
+                    Console.ForegroundColor = isDanger ? ConsoleColor.Yellow : CurrentTheme.FallbackAccent;
+                    Console.Write(pad + "  " + CH_DAQ + " ");
+                    Console.ResetColor();
+                    Console.WriteLine(safeQ);
+                }
+            }
+
+            if (Console.IsInputRedirected)
+            {
+                RenderConfirmRow(defaultYes, isDanger);
+                WriteEmptyLine();
+                string raw = Console.ReadLine();
+                if (raw == null) return false;
+                string s = raw.Trim().ToLowerInvariant();
+                if (s.Length == 0) return defaultYes;
+                if (s == "1" || s == "y" || s == "yes" || s == "\u0434" || s == "\u0434\u0430" || s == "l")
+                {
+                    return true;
+                }
+                if (s == "\u043D")
+                {
+                    WriteConfirmRuNHint();
+                }
+                return false;
+            }
+
+            bool yesSelected = defaultYes;
+            bool cursorHidden = false;
+            bool result = false;
+            bool showRuNHint = false;
+
+            try
+            {
+                if (TrueColorEnabled)
+                {
+                    HideCursor();
+                    cursorHidden = true;
+                }
+
+                RenderConfirmRow(yesSelected, isDanger);
+
+                while (true)
+                {
+                    ConsoleKeyInfo ki = Console.ReadKey(true);
+                    ConfirmKeyAction action = ClassifyConfirmKey(ki);
+
+                    if (action == ConfirmKeyAction.Ignore)
+                    {
+                        continue;
+                    }
+                    if (action == ConfirmKeyAction.Toggle)
+                    {
+                        yesSelected = !yesSelected;
+                        RenderConfirmRow(yesSelected, isDanger);
+                        continue;
+                    }
+                    if (action == ConfirmKeyAction.AcceptSelected)
+                    {
+                        result = yesSelected;
+                        break;
+                    }
+                    if (action == ConfirmKeyAction.Confirm)
+                    {
+                        yesSelected = true;
+                        RenderConfirmRow(true, isDanger);
+                        result = true;
+                        break;
+                    }
+                    if (action == ConfirmKeyAction.Cancel)
+                    {
+                        yesSelected = false;
+                        RenderConfirmRow(false, isDanger);
+                        result = false;
+                        break;
+                    }
+                    if (action == ConfirmKeyAction.CancelWithRuNHint)
+                    {
+                        yesSelected = false;
+                        RenderConfirmRow(false, isDanger);
+                        result = false;
+                        showRuNHint = true;
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                if (TrueColorEnabled)
+                {
+                    Console.Write(CanvasEol());
+                    if (cursorHidden)
+                    {
+                        ShowCursor();
+                    }
+                }
+                else
+                {
+                    Console.WriteLine();
+                }
+            }
+
+            if (showRuNHint)
+            {
+                WriteConfirmRuNHint();
+                try
+                {
+                    for (int slice = 0; slice < 14 && !Console.KeyAvailable; slice++)
+                    {
+                        System.Threading.Thread.Sleep(100);
+                    }
+                }
+                catch { }
+            }
+
+            return result;
+        }
+
+        public static char MapCyrillicPhysicalToLatin(char ch)
+        {
+            char c = char.ToLowerInvariant(ch);
+            switch (c)
+            {
+                case '\u0439': return 'q'; // й
+                case '\u0446': return 'w'; // ц
+                case '\u0443': return 'e'; // у
+                case '\u043A': return 'r'; // к
+                case '\u0435': return 't'; // е
+                case '\u043D': return 'y'; // н
+                case '\u0433': return 'u'; // г
+                case '\u0448': return 'i'; // ш
+                case '\u0449': return 'o'; // щ
+                case '\u0437': return 'p'; // з
+                case '\u0444': return 'a'; // ф
+                case '\u044B': return 's'; // ы
+                case '\u0432': return 'd'; // в
+                case '\u0430': return 'f'; // а
+                case '\u043F': return 'g'; // п
+                case '\u0440': return 'h'; // р
+                case '\u043E': return 'j'; // о
+                case '\u043B': return 'k'; // л
+                case '\u0434': return 'l'; // д
+                case '\u044F': return 'z'; // я
+                case '\u0447': return 'x'; // ч
+                case '\u0441': return 'c'; // с
+                case '\u043C': return 'v'; // м
+                case '\u0438': return 'b'; // и
+                case '\u0442': return 'n'; // т
+                case '\u044C': return 'm'; // ь
+                default:       return c;
+            }
+        }
+
+        public static char NormalizeCommandChar(char raw, string allowedLatinCommands)
+        {
+            return NormalizeCommandChar(raw, allowedLatinCommands, null);
+        }
+
+        public static char NormalizeCommandChar(char raw, string allowedLatinCommands, string semanticRuToLatinPairs)
+        {
+            if (string.IsNullOrEmpty(allowedLatinCommands))
+            {
+                return '\0';
+            }
+
+            string allowed = allowedLatinCommands.ToLowerInvariant();
+            char c = char.ToLowerInvariant(raw);
+
+            // Приоритет 1: явная латинская команда
+            if (allowed.IndexOf(c) >= 0)
+            {
+                return c;
+            }
+
+            // Приоритет 2: явная русская буква по смыслу (имеет приоритет над физической клавишей при коллизии)
+            if (!string.IsNullOrEmpty(semanticRuToLatinPairs))
+            {
+                int pairCount = semanticRuToLatinPairs.Length - 1;
+                for (int i = 0; i < pairCount; i += 2)
+                {
+                    if (c == char.ToLowerInvariant(semanticRuToLatinPairs[i]))
+                    {
+                        char target = char.ToLowerInvariant(semanticRuToLatinPairs[i + 1]);
+                        if (allowed.IndexOf(target) >= 0)
+                        {
+                            return target;
+                        }
+                    }
+                }
+            }
+
+            // Приоритет 3: физическая клавиша ЙЦУКЕН -> QWERTY (только если не перехвачена приоритетами 1-2)
+            char phys = MapCyrillicPhysicalToLatin(c);
+            if (phys != c && allowed.IndexOf(phys) >= 0)
+            {
+                return phys;
+            }
+
+            return '\0';
+        }
+
+        public static char NormalizeStartupCommand(char raw)
+        {
+            return NormalizeCommandChar(raw, "w", null);
+        }
+
+        public static char NormalizeWatchdogLiveCommand(char raw)
+        {
+            return NormalizeCommandChar(raw, "q", null);
+        }
+
+        public static char NormalizeWatchdogFsoCommand(char raw)
+        {
+            return NormalizeCommandChar(raw, "p", "\u043Fp");
+        }
+
+        public static char NormalizeMsiCommand(char raw)
+        {
+            return NormalizeCommandChar(raw, "pa", "\u043Fp\u0430a");
         }
 
         public static void AppendInteractivePrompt(StringBuilder sb, UiTheme theme, string rangeHint, string digitBuf, string errorHint)
@@ -1746,8 +2368,11 @@ namespace DerrtyOptimizer
         {
             try
             {
-                int targetW = Math.Min(94, Console.LargestWindowWidth);
-                int targetH = Math.Min(34, Console.LargestWindowHeight);
+                bool isWt = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WT_SESSION"));
+                int desiredW = isWt ? Math.Max(94, Console.WindowWidth) : 94;
+                int desiredH = isWt ? Math.Max(34, Console.WindowHeight) : 34;
+                int targetW = Math.Min(desiredW, Console.LargestWindowWidth);
+                int targetH = Math.Min(desiredH, Console.LargestWindowHeight);
                 if (targetW < 40 || targetH < 15) return;
 
                 // BufferHeight не сжимаем (минимум 300), чтобы длинные подэкраны и логи не обрезались

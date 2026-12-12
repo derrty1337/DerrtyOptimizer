@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text;
@@ -9,6 +11,17 @@ using System.Threading;
 using Microsoft.Win32;
 
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
+[assembly: AssemblyTitle("Optimizer by DERRTY")]
+[assembly: AssemblyDescription("Windows 10/11 System & Gaming Optimizer")]
+[assembly: AssemblyConfiguration("")]
+[assembly: AssemblyCompany("DERRTY")]
+[assembly: AssemblyProduct("Optimizer by DERRTY")]
+[assembly: AssemblyCopyright("Copyright (c) DERRTY")]
+[assembly: AssemblyTrademark("")]
+[assembly: AssemblyCulture("")]
+[assembly: ComVisible(false)]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 namespace DerrtyOptimizer
 {
@@ -202,8 +215,25 @@ namespace DerrtyOptimizer
 
         static void Main(string[] args)
         {
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
+            {
+                UiCore.ResetForExit();
+                try
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.Error.WriteLine();
+                    Console.Error.WriteLine("  [КРИТИЧЕСКАЯ ОШИБКА] Неперехваченное исключение:");
+                    Console.ResetColor();
+                    if (e != null && e.ExceptionObject != null)
+                    {
+                        Console.Error.WriteLine("  " + e.ExceptionObject.ToString());
+                    }
+                }
+                catch { }
+            };
+
             UiCore.EnableTrueColor();
-            Console.Title = "Optimizer by DERRTY " + APP_VERSION;
+            try { Console.Title = "Optimizer by DERRTY " + APP_VERSION; } catch { }
 
             Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e)
             {
@@ -218,32 +248,66 @@ namespace DerrtyOptimizer
                 }
             };
 
-            TrySetupWindowSize();
-
             if (!IsAdmin())
             {
-                try
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Для работы оптимизатора нужны права Администратора.", UiCore.SEM_ERR, true);
+                UiCore.WriteLine("  Запусти Optimizer.exe от имени Администратора.", UiCore.TEXT_SECONDARY, false);
+                if (!Console.IsInputRedirected)
                 {
-                    string exePath;
-                    using (Process cur = Process.GetCurrentProcess())
-                    {
-                        exePath = cur.MainModule.FileName;
-                    }
-                    ProcessStartInfo psi = new ProcessStartInfo();
-                    psi.FileName = exePath;
-                    psi.UseShellExecute = true;
-                    psi.Verb = "runas";
-                    using (Process p = Process.Start(psi)) { }
-                }
-                catch
-                {
-                    UiCore.WriteLine("  Для работы оптимизатора нужны права Администратора.", UiCore.SEM_ERR, true);
                     ReadKeyFiltered();
-                    UiCore.ShutdownConsole();
+                }
+                UiCore.ResetForExit();
+                return;
+            }
+
+            bool mutexOwned = false;
+            Mutex instanceMutex = null;
+            try
+            {
+                bool createdNew;
+                instanceMutex = new Mutex(true, @"Global\DerrtyOptimizer_SingleInstance_v2", out createdNew);
+                if (createdNew)
+                {
+                    mutexOwned = true;
+                }
+                else
+                {
+                    try
+                    {
+                        mutexOwned = instanceMutex.WaitOne(0, false);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        mutexOwned = true;
+                    }
+                }
+            }
+            catch
+            {
+                mutexOwned = true;
+            }
+
+            if (!mutexOwned)
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  [!] Другая копия Optimizer by DERRTY уже запущена.", UiCore.SEM_WARN, true);
+                UiCore.WriteLine("      Закрой активное окно оптимизатора перед повторным запуском.", UiCore.TEXT_SECONDARY, false);
+                if (!Console.IsInputRedirected)
+                {
+                    ReadKeyFiltered();
+                }
+                UiCore.ResetForExit();
+                if (instanceMutex != null)
+                {
+                    try { instanceMutex.Close(); } catch { }
                 }
                 return;
             }
 
+            TrySetupWindowSize();
+
+            bool cleanExit = false;
             try
             {
                 LoadQuickHwInfo();
@@ -255,6 +319,7 @@ namespace DerrtyOptimizer
                     int startChoice = SelectDeviceProfile();
                     if (startChoice == 0)
                     {
+                        cleanExit = true;
                         return;
                     }
                     if (startChoice == 3)
@@ -289,9 +354,49 @@ namespace DerrtyOptimizer
                     }
                 }
             }
+            catch (Exception ex)
+            {
+                UiCore.ResetForExit();
+                try
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine();
+                    Console.WriteLine("  [КРИТИЧЕСКАЯ ОШИБКА] Программа аварийно остановлена:");
+                    Console.ResetColor();
+                    Console.WriteLine("  " + ex.GetType().FullName + ": " + ex.Message);
+                    if (!string.IsNullOrEmpty(ex.StackTrace))
+                    {
+                        Console.WriteLine(ex.StackTrace);
+                    }
+                    Console.WriteLine();
+                    Console.WriteLine("  Нажми любую клавишу для закрытия окна...");
+                    if (!Console.IsInputRedirected)
+                    {
+                        Console.ReadKey(true);
+                    }
+                }
+                catch { }
+            }
             finally
             {
-                UiCore.ShutdownConsole();
+                if (cleanExit)
+                {
+                    UiCore.ShutdownConsole();
+                }
+                else
+                {
+                    UiCore.ResetForExit();
+                }
+
+                if (instanceMutex != null)
+                {
+                    try
+                    {
+                        if (mutexOwned) instanceMutex.ReleaseMutex();
+                    }
+                    catch { }
+                    try { instanceMutex.Close(); } catch { }
+                }
             }
         }
 
@@ -356,8 +461,7 @@ namespace DerrtyOptimizer
                         UiCore.WriteEmptyLine();
                         UiCore.WriteLine("  [!] Система определена как НОУТБУК.", UiCore.SEM_WARN, true);
                         UiCore.WriteLine("      Режим DESKTOP снимает защиту сна USB, PCIe ASPM и Fast Startup.", UiCore.SEM_WARN, false);
-                        UiCore.WriteInlinePrompt("Всё равно открыть режим DESKTOP? [Y/N]: ");
-                        if (!IsYesInput(Console.ReadLine()))
+                        if (!UiCore.PromptConfirm("Всё равно открыть режим DESKTOP?", false, true))
                         {
                             focus = 2;
                             continue;
@@ -380,8 +484,7 @@ namespace DerrtyOptimizer
                     {
                         UiCore.WriteEmptyLine();
                         UiCore.WriteLine("  [!] Система определена как настольный ПК.", UiCore.SEM_WARN, true);
-                        UiCore.WriteInlinePrompt("Всё равно открыть режим LAPTOP? [Y/N]: ");
-                        if (!IsYesInput(Console.ReadLine()))
+                        if (!UiCore.PromptConfirm("Всё равно открыть режим LAPTOP?", false, false))
                         {
                             focus = 1;
                             continue;
@@ -977,7 +1080,10 @@ namespace DerrtyOptimizer
                         {
                             UiCore.AppendSysDotPatch(tickSb, theme, layout, phase);
                         }
-                        Console.Write(tickSb.ToString());
+                        if (!UiCore.ConsoleExiting)
+                        {
+                            Console.Write(tickSb.ToString());
+                        }
                     }
 
                     // Сон с быстрым откликом на клавиши при ~12 FPS обновлении кадров (шаг 80 мс)
@@ -989,25 +1095,28 @@ namespace DerrtyOptimizer
             }
             finally
             {
-                if (UiCore.TrueColorEnabled)
+                if (!UiCore.ConsoleExiting)
                 {
-                    StringBuilder exitSb = new StringBuilder(256);
-                    if (layout.CanAnimate && layout.PromptRow > 0)
+                    if (UiCore.TrueColorEnabled)
                     {
-                        UiCore.MoveCursor(exitSb, layout.PromptRow, 1);
-                        UiCore.AppendInteractivePrompt(exitSb, theme, rangeHint, digitBuf, "");
+                        StringBuilder exitSb = new StringBuilder(256);
+                        if (layout.CanAnimate && layout.PromptRow > 0)
+                        {
+                            UiCore.MoveCursor(exitSb, layout.PromptRow, 1);
+                            UiCore.AppendInteractivePrompt(exitSb, theme, rangeHint, digitBuf, "");
+                        }
+                        exitSb.Append(UiCore.CanvasEol());
+                        if (cursorHidden)
+                        {
+                            exitSb.Append(UiCore.CURSOR_SHOW);
+                        }
+                        exitSb.Append(UiCore.CanvasBase());
+                        Console.Write(exitSb.ToString());
                     }
-                    exitSb.Append(UiCore.CanvasEol());
-                    if (cursorHidden)
+                    else
                     {
-                        exitSb.Append(UiCore.CURSOR_SHOW);
+                        Console.WriteLine();
                     }
-                    exitSb.Append(UiCore.CanvasBase());
-                    Console.Write(exitSb.ToString());
-                }
-                else
-                {
-                    Console.WriteLine();
                 }
             }
         }
@@ -1024,40 +1133,7 @@ namespace DerrtyOptimizer
 
         static bool IsIgnoredSystemKey(ConsoleKey key)
         {
-            switch (key)
-            {
-                case (ConsoleKey)0:
-                case ConsoleKey.LeftWindows:
-                case ConsoleKey.RightWindows:
-                case ConsoleKey.Applications:
-                case ConsoleKey.PrintScreen:
-                case ConsoleKey.Print:
-                case ConsoleKey.Sleep:
-                case ConsoleKey.Pause:
-                case ConsoleKey.Packet:
-                case ConsoleKey.NoName:
-                case ConsoleKey.VolumeMute:
-                case ConsoleKey.VolumeDown:
-                case ConsoleKey.VolumeUp:
-                case ConsoleKey.MediaNext:
-                case ConsoleKey.MediaPrevious:
-                case ConsoleKey.MediaStop:
-                case ConsoleKey.MediaPlay:
-                case ConsoleKey.BrowserBack:
-                case ConsoleKey.BrowserForward:
-                case ConsoleKey.BrowserRefresh:
-                case ConsoleKey.BrowserStop:
-                case ConsoleKey.BrowserSearch:
-                case ConsoleKey.BrowserFavorites:
-                case ConsoleKey.BrowserHome:
-                case ConsoleKey.LaunchMail:
-                case ConsoleKey.LaunchMediaSelect:
-                case ConsoleKey.LaunchApp1:
-                case ConsoleKey.LaunchApp2:
-                    return true;
-                default:
-                    return false;
-            }
+            return UiCore.IsIgnoredSystemKey(key);
         }
 
         static ConsoleKeyInfo ReadKeyFiltered()
