@@ -39,6 +39,14 @@ namespace DerrtyOptimizer
             string cpu = "CPU";
             string ram = "";
             string win = GetWindowsShortLabel();
+            if (win.StartsWith("Win 11", StringComparison.OrdinalIgnoreCase))
+            {
+                win = "W11" + win.Substring(6);
+            }
+            else if (win.StartsWith("Win 10", StringComparison.OrdinalIgnoreCase))
+            {
+                win = "W10" + win.Substring(6);
+            }
 
             try
             {
@@ -52,6 +60,7 @@ namespace DerrtyOptimizer
                             string raw = (mo["Name"] ?? "").ToString().Trim();
                             raw = raw.Replace("(R)", "").Replace("(TM)", "").Replace("CPU", "").Replace("Processor", "");
                             raw = Regex.Replace(raw, @"\d+-Core.*", "", RegexOptions.IgnoreCase);
+                            raw = Regex.Replace(raw, @"\b(AMD|Intel)\s+", "", RegexOptions.IgnoreCase);
                             raw = Regex.Replace(raw, @"\s+", " ").Trim();
                             if (raw.Length > 26) raw = raw.Substring(0, 26).Trim();
                             if (raw.Length > 0) cpu = raw;

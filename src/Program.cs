@@ -89,7 +89,7 @@ namespace DerrtyOptimizer
 
     partial class Program
     {
-        public const string APP_VERSION = "1.2v";
+        public const string APP_VERSION = "2.0v";
 
         const char CH_BLOCK = '\u2588';
         const char CH_TRACK = '\u2500';
@@ -469,8 +469,9 @@ namespace DerrtyOptimizer
 
         static string[] BuildStartHubWideRows(UiTheme theme, bool active)
         {
+            char triCh = UiCore.TrueColorEnabled ? UiCore.CH_TRI : '>';
             string lead = active
-                ? (" " + UiCore.Fg(theme.Highlight) + UiCore.CH_TRI + " ")
+                ? (" " + UiCore.Fg(theme.Highlight) + triCh + " ")
                 : "   ";
             string line1 = lead + (active ? UiCore.Bold() : "") + UiCore.Fg(UiCore.TEXT_PRIMARY) +
                 "Тесты железа и сети: Интернет, CPU, ОЗУ, SSD и живые датчики GPU" + UiCore.Normal();
@@ -490,8 +491,9 @@ namespace DerrtyOptimizer
 
         static string BuildListMenuRowText(UiTheme theme, MenuEntry entry, bool active, int titleWidth, int descMax)
         {
+            char triCh = UiCore.TrueColorEnabled ? UiCore.CH_TRI : '>';
             string lead = active
-                ? (" " + UiCore.Fg(theme.Highlight) + UiCore.CH_TRI + " ")
+                ? (" " + UiCore.Fg(theme.Highlight) + triCh + " ")
                 : "   ";
             Rgb keyCol = active ? theme.Highlight : theme.AccentA;
             Rgb dashCol = active ? theme.AccentA : theme.BorderMuted;
@@ -551,8 +553,9 @@ namespace DerrtyOptimizer
                 }
 
                 UiCore.AppendPanelEmpty(sb, theme);
-                string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
-                UiCore.AppendHudBottom(sb, theme, "0", "Выход", s0Tag, focused == 0);
+                string s0Tag = HasModernStandby ? "S0ix: ДА" : "S0ix: НЕТ";
+                layout.ScannerCol = UiCore.ComputeScannerArrowsCol(layout, "0", "Выход", s0Tag, theme.ScannerLabel);
+                UiCore.AppendHudBottom(sb, theme, "0", "Выход", s0Tag, theme.ScannerLabel, phase, focused == 0);
             }
             else if (kind == HudMenuKind.MainList)
             {
@@ -577,8 +580,9 @@ namespace DerrtyOptimizer
                 UiCore.AppendWideCardBottom(sb, theme, false);
 
                 UiCore.AppendPanelEmpty(sb, theme);
-                string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
-                UiCore.AppendHudBottom(sb, theme, "0", "Назад к выбору устройства", s0Tag, focused == 0);
+                string s0Tag = HasModernStandby ? "S0ix: ДА" : "S0ix: НЕТ";
+                layout.ScannerCol = UiCore.ComputeScannerArrowsCol(layout, "0", "Назад", s0Tag, theme.ScannerLabel);
+                UiCore.AppendHudBottom(sb, theme, "0", "Назад", s0Tag, theme.ScannerLabel, phase, focused == 0);
             }
             else
             {
@@ -594,7 +598,8 @@ namespace DerrtyOptimizer
                 UiCore.AppendWideCardBottom(sb, theme, false);
 
                 UiCore.AppendPanelEmpty(sb, theme);
-                UiCore.AppendHudBottom(sb, theme, "0", "Назад к стартовому экрану", "БЕЗ ПРАВОК ОС", focused == 0);
+                layout.ScannerCol = UiCore.ComputeScannerArrowsCol(layout, "0", "Назад", "БЕЗ ПРАВОК ОС", theme.ScannerLabel);
+                UiCore.AppendHudBottom(sb, theme, "0", "Назад", "БЕЗ ПРАВОК ОС", theme.ScannerLabel, phase, focused == 0);
             }
 
             sb.Append(UiCore.CanvasEol());
@@ -610,7 +615,8 @@ namespace DerrtyOptimizer
             HudLayout layout,
             bool detectedLaptop,
             int oldFocus,
-            int newFocus)
+            int newFocus,
+            double phase)
         {
             if (oldFocus == newFocus) return;
 
@@ -636,9 +642,9 @@ namespace DerrtyOptimizer
                 }
                 if (oldFocus == 0 || newFocus == 0)
                 {
-                    string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
+                    string s0Tag = HasModernStandby ? "S0ix: ДА" : "S0ix: НЕТ";
                     UiCore.MoveCursor(sb, layout.BottomRow, layout.BoxLeftCol);
-                    UiCore.AppendHudBottomCore(sb, theme, "0", "Выход", s0Tag, newFocus == 0);
+                    UiCore.AppendHudBottomCore(sb, theme, "0", "Выход", s0Tag, theme.ScannerLabel, phase, newFocus == 0);
                 }
                 return;
             }
@@ -676,12 +682,12 @@ namespace DerrtyOptimizer
                 UiCore.MoveCursor(sb, layout.BottomRow, layout.BoxLeftCol);
                 if (kind == HudMenuKind.MainList)
                 {
-                    string s0Tag = HasModernStandby ? "S0ix: ЗАЩИТА" : "S0ix: НЕТ";
-                    UiCore.AppendHudBottomCore(sb, theme, "0", "Назад к выбору устройства", s0Tag, newFocus == 0);
+                    string s0Tag = HasModernStandby ? "S0ix: ДА" : "S0ix: НЕТ";
+                    UiCore.AppendHudBottomCore(sb, theme, "0", "Назад", s0Tag, theme.ScannerLabel, phase, newFocus == 0);
                 }
                 else
                 {
-                    UiCore.AppendHudBottomCore(sb, theme, "0", "Назад к стартовому экрану", "БЕЗ ПРАВОК ОС", newFocus == 0);
+                    UiCore.AppendHudBottomCore(sb, theme, "0", "Назад", "БЕЗ ПРАВОК ОС", theme.ScannerLabel, phase, newFocus == 0);
                 }
             }
         }
@@ -722,7 +728,7 @@ namespace DerrtyOptimizer
                 {
                     RenderMenuFullFrame(
                         kind, theme, initialFocus, detectedLaptop,
-                        0.0, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm"),
+                        0.0, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm:ss"),
                         rangeHint, "", "");
                     string raw = Console.ReadLine();
                     if (raw == null) return 0;
@@ -744,7 +750,7 @@ namespace DerrtyOptimizer
             string errorHint = "";
             double phase = 0.0;
             int ramPct = NativeApi.GetRamUsagePercent();
-            string timeStr = DateTime.Now.ToString("HH:mm");
+            string timeStr = DateTime.Now.ToString("HH:mm:ss");
 
             Stopwatch sw = Stopwatch.StartNew();
             long lastAnimMs = 0;
@@ -772,7 +778,7 @@ namespace DerrtyOptimizer
                         lastWinW = curW;
                         lastWinH = curH;
                         ramPct = NativeApi.GetRamUsagePercent();
-                        timeStr = DateTime.Now.ToString("HH:mm");
+                        timeStr = DateTime.Now.ToString("HH:mm:ss");
                         lastTelemetryMs = sw.ElapsedMilliseconds;
                         layout = RenderMenuFullFrame(
                             kind, theme, focused, detectedLaptop,
@@ -930,7 +936,7 @@ namespace DerrtyOptimizer
                             if (layout.CanAnimate)
                             {
                                 StringBuilder patch = new StringBuilder(2048);
-                                AppendMenuFocusPatch(patch, kind, theme, layout, detectedLaptop, prevFocus, focused);
+                                AppendMenuFocusPatch(patch, kind, theme, layout, detectedLaptop, prevFocus, focused, phase);
                                 UiCore.MoveCursor(patch, layout.PromptRow, 1);
                                 UiCore.AppendInteractivePrompt(patch, theme, rangeHint, digitBuf, errorHint);
                                 Console.Write(patch.ToString());
@@ -956,7 +962,7 @@ namespace DerrtyOptimizer
                         {
                             lastTelemetryMs = nowMs;
                             int newRam = NativeApi.GetRamUsagePercent();
-                            string newTime = DateTime.Now.ToString("HH:mm");
+                            string newTime = DateTime.Now.ToString("HH:mm:ss");
                             if (newRam != ramPct || newTime != timeStr)
                             {
                                 ramPct = newRam;
@@ -967,14 +973,16 @@ namespace DerrtyOptimizer
 
                         StringBuilder tickSb = new StringBuilder(4096);
                         UiCore.AppendLogoPatch(tickSb, theme, layout, phase);
+                        UiCore.AppendEqPatch(tickSb, theme, layout, phase, ramPct);
                         if (telemetryUpdated)
                         {
                             UiCore.AppendSysLivePatch(tickSb, theme, layout, ramPct, timeStr, phase);
                         }
                         else
                         {
-                            UiCore.AppendSysDotPatch(tickSb, theme, layout, ramPct, timeStr, phase);
+                            UiCore.AppendSysDotPatch(tickSb, theme, layout, phase);
                         }
+                        UiCore.AppendScannerPatch(tickSb, theme, layout, phase);
                         Console.Write(tickSb.ToString());
                     }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -30,6 +31,8 @@ namespace DerrtyOptimizer
     {
         public string Name;
         public string HudTitle;
+        public string ChannelTag;
+        public string ScannerLabel;
         public Rgb Canvas;
         public Rgb Panel;
         public Rgb Card;
@@ -50,6 +53,8 @@ namespace DerrtyOptimizer
         public UiTheme(
             string name,
             string hudTitle,
+            string channelTag,
+            string scannerLabel,
             Rgb canvas,
             Rgb panel,
             Rgb card,
@@ -66,6 +71,8 @@ namespace DerrtyOptimizer
         {
             Name = name;
             HudTitle = hudTitle;
+            ChannelTag = channelTag;
+            ScannerLabel = scannerLabel;
             Canvas = canvas;
             Panel = panel;
             Card = card;
@@ -95,9 +102,12 @@ namespace DerrtyOptimizer
         public int TopRow;
         public int LogoRow;
         public int LogoCol;
+        public int EqRow;
+        public int EqCol;
         public int SysRow;
         public int SysLiveCol;
         public int BottomRow;
+        public int ScannerCol;
         public int PromptRow;
         public int BoxLeftCol;
         public int CardInnerCol;
@@ -119,7 +129,7 @@ namespace DerrtyOptimizer
         public const int PANEL_INNER         = 82;
         public const int CARD_WIDE           = 78;
         public const int CARD_HALF           = 37;
-        public const int SYS_LIVE_SLOT_WIDTH = 24;
+        public const int SYS_LIVE_SLOT_WIDTH = 35;
 
         // Двойная внешняя рамка с разделителем (одинаковый вид в Windows Terminal и conhost)
         public const char BOX_TL = '\u2554'; // ╔
@@ -139,97 +149,135 @@ namespace DerrtyOptimizer
         public const char TH_BL = '\u2514'; // └
         public const char TH_BR = '\u2518'; // ┘
 
-        // Безопасные моноширинные глифы (строго Unicode-escape, без решёток)
-        public const char CH_FULL  = '\u2588'; // █
-        public const char CH_UP    = '\u2580'; // ▀
-        public const char CH_LOW   = '\u2584'; // ▄
-        public const char CH_LEFT  = '\u258C'; // ▌
-        public const char CH_RIGHT = '\u2590'; // ▐
-        public const char CH_SQ    = '\u25A0'; // ■
-        public const char CH_DOT   = '\u25CF'; // ●
-        public const char CH_TRI   = '\u25B8'; // ▸
-        public const char CH_UP_A  = '\u2191'; // ↑
-        public const char CH_DN_A  = '\u2193'; // ↓
-        public const char CH_LT_A  = '\u2190'; // ←
-        public const char CH_ARROW = '\u2192'; // →
-        public const char CH_DASH  = '\u2014'; // —
-        public const char CH_BUL   = '\u2022'; // •
-        public const char CH_DAQ   = '\u00BB'; // »
+        // Безопасные моноширинные глифы (строго Unicode-escape)
+        public const char CH_FULL    = '\u2588'; // █
+        public const char CH_UP      = '\u2580'; // ▀
+        public const char CH_LOW     = '\u2584'; // ▄
+        public const char CH_LEFT    = '\u258C'; // ▌
+        public const char CH_RIGHT   = '\u2590'; // ▐
+        public const char CH_SHADE_L = '\u2591'; // ░
+        public const char CH_SHADE_M = '\u2592'; // ▒
+        public const char CH_SHADE_D = '\u2593'; // ▓
+        public const char CH_CROSS   = '\u253C'; // ┼
+        public const char CH_SQ      = '\u25A0'; // ■
+        public const char CH_DOT     = '\u25CF'; // ●
+        public const char CH_TRI     = '\u25B8'; // ▸
+        public const char CH_UP_A    = '\u2191'; // ↑
+        public const char CH_DN_A    = '\u2193'; // ↓
+        public const char CH_LT_A    = '\u2190'; // ←
+        public const char CH_ARROW   = '\u2192'; // →
+        public const char CH_DASH    = '\u2014'; // —
+        public const char CH_BUL     = '\u2022'; // •
+        public const char CH_DAQ     = '\u00BB'; // »
+
+        private static readonly char[] EQ_CHARS = new char[]
+        {
+            '\u2581', '\u2582', '\u2583', '\u2584',
+            '\u2585', '\u2586', '\u2587', '\u2588'
+        };
+
+        // Единый холодный корпус Dark Titanium (общий для всех 4 экранов и подэкранов)
+        public static readonly Rgb TITAN_CANVAS         = new Rgb(7, 8, 12);
+        public static readonly Rgb TITAN_PANEL          = new Rgb(11, 13, 19);
+        public static readonly Rgb TITAN_CARD           = new Rgb(17, 21, 30);
+        public static readonly Rgb TITAN_SHADOW         = new Rgb(3, 4, 6);
+        public static readonly Rgb STEEL_HI             = new Rgb(148, 166, 194);
+        public static readonly Rgb STEEL_BEVEL_TOP      = new Rgb(68, 82, 108);
+        public static readonly Rgb STEEL_MID            = new Rgb(44, 54, 72);
+        public static readonly Rgb STEEL_DIM            = new Rgb(72, 84, 106);
+        public static readonly Rgb TITAN_TEXT_PRIMARY   = new Rgb(238, 244, 255);
+        public static readonly Rgb TITAN_TEXT_SECONDARY = new Rgb(132, 145, 168);
+        public static readonly Rgb TITAN_TEXT_DIM       = new Rgb(96, 110, 134);
+
+        // Константы шейдера Liquid Chrome
+        private static readonly Rgb CHROME_TOP   = new Rgb(245, 250, 255);
+        private static readonly Rgb CHROME_MID   = new Rgb(168, 188, 216);
+        private static readonly Rgb HORIZON_DARK = new Rgb(34, 44, 64);
+        private static readonly Rgb PURE_WHITE   = new Rgb(255, 255, 255);
 
         // Семантические цвета статусов
-        public static readonly Rgb SEM_OK   = new Rgb(16, 185, 129);
-        public static readonly Rgb SEM_WARN = new Rgb(245, 158, 11);
-        public static readonly Rgb SEM_ERR  = new Rgb(244, 63, 94);
-        public static readonly Rgb SEM_INFO = new Rgb(56, 189, 248);
+        public static readonly Rgb SEM_OK      = new Rgb(16, 185, 129);
+        public static readonly Rgb SEM_WARN    = new Rgb(245, 158, 11);
+        public static readonly Rgb SEM_ERR     = new Rgb(244, 63, 94);
+        public static readonly Rgb SEM_INFO    = new Rgb(56, 189, 248);
+        public static readonly Rgb RAM_CRIT_HI = new Rgb(255, 60, 90);
 
-        // 4 тинтованные темы (Canvas, Panel, Card, CardActive, BorderMuted, Shadow, AccentA, AccentB, Highlight, TextPrimary, TextSecondary, TextDim)
+        // 4 Y2K LED-темы на едином корпусе Dark Titanium
         public static readonly UiTheme ThemeStartHub = new UiTheme(
             "START HUB",
             "OPTIMIZER // START HUB",
-            new Rgb(10, 14, 21),
-            new Rgb(14, 20, 30),
-            new Rgb(20, 29, 43),
-            new Rgb(21, 39, 58),
-            new Rgb(38, 54, 78),
-            new Rgb(5, 7, 11),
-            new Rgb(56, 189, 248),
-            new Rgb(129, 140, 248),
-            new Rgb(210, 245, 255),
-            new Rgb(232, 238, 246),
-            new Rgb(138, 149, 168),
-            new Rgb(92, 104, 124),
+            "CH.00",
+            "Y2K.CORE // READY",
+            TITAN_CANVAS,
+            TITAN_PANEL,
+            TITAN_CARD,
+            new Rgb(14, 34, 48),
+            STEEL_MID,
+            TITAN_SHADOW,
+            new Rgb(0, 240, 255),
+            new Rgb(41, 121, 255),
+            new Rgb(245, 250, 255),
+            TITAN_TEXT_PRIMARY,
+            TITAN_TEXT_SECONDARY,
+            TITAN_TEXT_DIM,
             ConsoleColor.Cyan);
 
         public static readonly UiTheme ThemeDesktop = new UiTheme(
             "DESKTOP",
             "OPTIMIZER // DESKTOP",
-            new Rgb(14, 11, 19),
-            new Rgb(20, 16, 28),
-            new Rgb(28, 22, 40),
-            new Rgb(46, 27, 64),
-            new Rgb(56, 42, 78),
-            new Rgb(7, 5, 10),
-            new Rgb(232, 121, 249),
-            new Rgb(139, 92, 246),
-            new Rgb(252, 228, 255),
-            new Rgb(232, 238, 246),
-            new Rgb(138, 149, 168),
-            new Rgb(92, 104, 124),
-            ConsoleColor.Magenta);
+            "CH.01",
+            "DESKTOP // OVERCLOCK",
+            TITAN_CANVAS,
+            TITAN_PANEL,
+            TITAN_CARD,
+            new Rgb(24, 36, 18),
+            STEEL_MID,
+            TITAN_SHADOW,
+            new Rgb(184, 255, 0),
+            new Rgb(0, 230, 184),
+            new Rgb(245, 255, 220),
+            TITAN_TEXT_PRIMARY,
+            TITAN_TEXT_SECONDARY,
+            TITAN_TEXT_DIM,
+            ConsoleColor.Green);
 
         public static readonly UiTheme ThemeLaptop = new UiTheme(
             "LAPTOP",
             "OPTIMIZER // LAPTOP",
-            new Rgb(17, 14, 11),
-            new Rgb(24, 20, 15),
-            new Rgb(34, 28, 21),
-            new Rgb(56, 41, 22),
-            new Rgb(68, 55, 40),
-            new Rgb(8, 7, 5),
-            new Rgb(251, 191, 36),
-            new Rgb(249, 115, 22),
-            new Rgb(255, 244, 204),
-            new Rgb(242, 236, 226),
-            new Rgb(174, 160, 140),
-            new Rgb(122, 110, 94),
+            "CH.02",
+            "LAPTOP // ECO.SAFE",
+            TITAN_CANVAS,
+            TITAN_PANEL,
+            TITAN_CARD,
+            new Rgb(38, 24, 16),
+            STEEL_MID,
+            TITAN_SHADOW,
+            new Rgb(255, 102, 0),
+            new Rgb(255, 196, 0),
+            new Rgb(255, 244, 214),
+            TITAN_TEXT_PRIMARY,
+            TITAN_TEXT_SECONDARY,
+            TITAN_TEXT_DIM,
             ConsoleColor.Yellow);
 
         public static readonly UiTheme ThemeBenchmark = new UiTheme(
             "BENCHMARK HUB",
             "OPTIMIZER // BENCHMARK HUB",
-            new Rgb(10, 16, 14),
-            new Rgb(14, 23, 20),
-            new Rgb(20, 33, 29),
-            new Rgb(19, 48, 39),
-            new Rgb(38, 66, 57),
-            new Rgb(5, 8, 7),
-            new Rgb(52, 211, 153),
-            new Rgb(20, 184, 166),
-            new Rgb(210, 255, 238),
-            new Rgb(232, 238, 246),
-            new Rgb(138, 149, 168),
-            new Rgb(92, 104, 124),
-            ConsoleColor.Green);
+            "CH.03",
+            "BENCH // TELEMETRY",
+            TITAN_CANVAS,
+            TITAN_PANEL,
+            TITAN_CARD,
+            new Rgb(40, 16, 30),
+            STEEL_MID,
+            TITAN_SHADOW,
+            new Rgb(255, 42, 133),
+            new Rgb(0, 240, 255),
+            new Rgb(255, 235, 245),
+            TITAN_TEXT_PRIMARY,
+            TITAN_TEXT_SECONDARY,
+            TITAN_TEXT_DIM,
+            ConsoleColor.Magenta);
 
         // Активная палитра поверхностей и текста (автоматически наследуется всеми подэкранами)
         public static Rgb BG_CANVAS      { get { return CurrentTheme.Canvas; } }
@@ -362,14 +410,19 @@ namespace DerrtyOptimizer
 
         public static Rgb CardBracketColor(UiTheme theme)
         {
-            return LerpRgb(theme.BorderMuted, theme.AccentA, 0.5);
+            return LerpRgb(STEEL_HI, theme.AccentA, 0.5);
         }
 
         public static Rgb BorderGradColor(UiTheme theme, int col)
         {
             if (col <= 0) return theme.AccentA;
             if (col >= OUTER_WIDTH - 1) return theme.AccentB;
-            return LerpRgb(theme.AccentA, theme.AccentB, (double)col / (OUTER_WIDTH - 1));
+            double t = (double)col / (OUTER_WIDTH - 1);
+            if (t <= 0.5)
+            {
+                return LerpRgb(theme.AccentA, STEEL_HI, t * 2.0);
+            }
+            return LerpRgb(STEEL_HI, theme.AccentB, (t - 0.5) * 2.0);
         }
 
         private static void AppendBorderGrad(StringBuilder sb, UiTheme theme, string text, int startCol)
@@ -571,9 +624,12 @@ namespace DerrtyOptimizer
             layout.TopRow = padTop + 1;
             layout.LogoRow = layout.TopRow + 2;
             layout.LogoCol = padLeft + 12;
+            layout.EqRow = layout.LogoRow + 3;
+            layout.EqCol = padLeft + 77;
             layout.SysRow = layout.TopRow + 8;
-            layout.SysLiveCol = padLeft + (OUTER_WIDTH - SYS_LIVE_SLOT_WIDTH - 3) + 1; // padLeft + 58
+            layout.SysLiveCol = padLeft + (OUTER_WIDTH - SYS_LIVE_SLOT_WIDTH - 3) + 1; // padLeft + 47
             layout.BottomRow = layout.TopRow + frameBodyRows - 1;
+            layout.ScannerCol = 0;
             layout.PromptRow = layout.TopRow + frameBodyRows + (drawShadow ? 1 : 0) + 1;
             layout.BoxLeftCol = padLeft + 1;
             layout.CardInnerCol = padLeft + 5;
@@ -655,7 +711,7 @@ namespace DerrtyOptimizer
                 case ConsoleColor.Yellow:   return SEM_WARN;
                 case ConsoleColor.Red:      return SEM_ERR;
                 case ConsoleColor.Cyan:     return SEM_INFO;
-                case ConsoleColor.Magenta:  return ThemeDesktop.AccentA;
+                case ConsoleColor.Magenta:  return ThemeBenchmark.AccentA;
                 case ConsoleColor.White:    return TEXT_PRIMARY;
                 case ConsoleColor.Gray:     return TEXT_PRIMARY;
                 case ConsoleColor.DarkGray: return TEXT_SECONDARY;
@@ -810,7 +866,7 @@ namespace DerrtyOptimizer
             sb.Append(Fg(bracketCol));
             sb.Append("] ");
             sb.Append(Fg(theme.AccentA));
-            sb.Append(CH_TRI);
+            sb.Append(TrueColorEnabled ? CH_TRI : '>');
             sb.Append(' ');
             sb.Append(Bold());
             sb.Append(Fg(TEXT_PRIMARY));
@@ -862,15 +918,15 @@ namespace DerrtyOptimizer
             string ver = VersionTag;
             string rightInner1 = " DERRTY ";
             string rightInner2 = " " + ver + " ";
-            // [ + " DERRTY " + • + " v1.0 " + ] + ═══ + ╗
-            int rightVis = 1 + rightInner1.Length + 1 + rightInner2.Length + 1 + 3 + 1;
+            // [ + " " + ▐▌ + " DERRTY " + • + " v2.0 " + ] + ══ + ╗
+            int rightVis = 1 + 1 + 2 + rightInner1.Length + 1 + rightInner2.Length + 1 + 2 + 1;
 
-            int maxLeftText = OUTER_WIDTH - rightVis - 8;
+            // ╔═[ + " " + ░▒▓ + " " + safeTitle + " " + ]
+            int maxLeftText = OUTER_WIDTH - rightVis - 11;
             if (maxLeftText < 8) maxLeftText = 8;
             string safeTitle = TruncatePlain(leftTitle ?? "", maxLeftText);
 
-            // ╔══[ + " " + safeTitle + " " + ]
-            int leftVis = 4 + 1 + safeTitle.Length + 1 + 1;
+            int leftVis = 10 + safeTitle.Length;
             int fill = OUTER_WIDTH - leftVis - rightVis;
             if (fill < 1) fill = 1;
 
@@ -879,15 +935,33 @@ namespace DerrtyOptimizer
             sb.Append(Bg(theme.Panel));
 
             int col = 0;
-            AppendBorderGrad(sb, theme, BOX_TL.ToString() + BOX_H + BOX_H + "[", col);
-            col += 4;
+            AppendBorderGrad(sb, theme, BOX_TL.ToString() + BOX_H + "[", col);
+            col += 3;
 
+            sb.Append(' ');
+            col += 1;
+
+            if (TrueColorEnabled)
+            {
+                sb.Append(Fg(STEEL_MID));
+                sb.Append(CH_SHADE_L);
+                sb.Append(Fg(theme.AccentB));
+                sb.Append(CH_SHADE_M);
+                sb.Append(Fg(theme.AccentA));
+                sb.Append(CH_SHADE_D);
+            }
+            else
+            {
+                sb.Append("===");
+            }
+            col += 3;
+
+            sb.Append(' ');
             sb.Append(Fg(TEXT_PRIMARY));
             sb.Append(Bold());
-            sb.Append(' ');
             sb.Append(safeTitle);
-            sb.Append(' ');
             sb.Append(Normal());
+            sb.Append(' ');
             col += safeTitle.Length + 2;
 
             AppendBorderGrad(sb, theme, "]", col);
@@ -898,6 +972,22 @@ namespace DerrtyOptimizer
 
             AppendBorderGrad(sb, theme, "[", col);
             col += 1;
+
+            sb.Append(' ');
+            col += 1;
+
+            if (TrueColorEnabled)
+            {
+                sb.Append(Fg(theme.AccentA));
+                sb.Append(CH_RIGHT);
+                sb.Append(Fg(STEEL_HI));
+                sb.Append(CH_LEFT);
+            }
+            else
+            {
+                sb.Append("||");
+            }
+            col += 2;
 
             sb.Append(Fg(TEXT_PRIMARY));
             sb.Append(Bold());
@@ -914,39 +1004,124 @@ namespace DerrtyOptimizer
             sb.Append(Normal());
             col += rightInner2.Length;
 
-            AppendBorderGrad(sb, theme, "]" + new string(BOX_H, 3) + BOX_TR, col);
+            AppendBorderGrad(sb, theme, "]" + BOX_H + BOX_H + BOX_TR, col);
             sb.Append(CanvasEol());
         }
 
-        public static void AppendHudBottomCore(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText, bool highlightLeftKey)
+        private static void ComputeHudBottomMetrics(
+            string leftNavKey,
+            string leftNavLabel,
+            string rightTagText,
+            string scannerLabel,
+            out string safeLabel,
+            out string safeRight,
+            out string safeScanner,
+            out int leftVis,
+            out int rightVis,
+            out int scannerVis,
+            out int fillLeft,
+            out int fillRight,
+            out int scannerArrowsOffset)
         {
-            string safeLabel = leftNavLabel ?? "";
-            string safeRight = rightTagText ?? "";
+            safeLabel = leftNavLabel ?? "";
+            safeRight = rightTagText ?? "";
+            safeScanner = scannerLabel ?? "";
 
-            int rightVis = !string.IsNullOrEmpty(safeRight) ? (9 + safeRight.Length) : 1;
-            int leftVis;
+            rightVis = !string.IsNullOrEmpty(safeRight) ? (7 + safeRight.Length) : 1;
+            bool hasScanner = !string.IsNullOrEmpty(safeScanner);
+            scannerVis = hasScanner ? (8 + safeScanner.Length) : 0;
+
+            int reserveCenter = hasScanner ? (scannerVis + 2) : 1;
 
             if (!string.IsNullOrEmpty(leftNavKey))
             {
-                int maxLabel = OUTER_WIDTH - rightVis - (9 + leftNavKey.Length) - 1;
+                int maxLabel = OUTER_WIDTH - rightVis - reserveCenter - (8 + leftNavKey.Length);
                 if (maxLabel < 0) maxLabel = 0;
                 safeLabel = TruncatePlain(safeLabel, maxLabel);
-                leftVis = 9 + leftNavKey.Length + safeLabel.Length;
+                leftVis = 8 + leftNavKey.Length + safeLabel.Length;
             }
             else if (!string.IsNullOrEmpty(safeLabel))
             {
-                int maxLabel = OUTER_WIDTH - rightVis - 7 - 1;
+                int maxLabel = OUTER_WIDTH - rightVis - reserveCenter - 6;
                 if (maxLabel < 0) maxLabel = 0;
                 safeLabel = TruncatePlain(safeLabel, maxLabel);
-                leftVis = 7 + safeLabel.Length;
+                leftVis = 6 + safeLabel.Length;
             }
             else
             {
                 leftVis = 1;
             }
 
-            int fill = OUTER_WIDTH - leftVis - rightVis;
-            if (fill < 1) fill = 1;
+            if (hasScanner)
+            {
+                int totalFill = OUTER_WIDTH - leftVis - scannerVis - rightVis;
+                if (totalFill < 2) totalFill = 2;
+                fillLeft = totalFill / 2;
+                fillRight = totalFill - fillLeft;
+                scannerArrowsOffset = leftVis + fillLeft + 2;
+            }
+            else
+            {
+                int totalFill = OUTER_WIDTH - leftVis - rightVis;
+                if (totalFill < 1) totalFill = 1;
+                fillLeft = totalFill;
+                fillRight = 0;
+                scannerArrowsOffset = -1;
+            }
+        }
+
+        public static int ComputeScannerArrowsCol(HudLayout layout, string leftNavKey, string leftNavLabel, string rightTagText, string scannerLabel)
+        {
+            string safeLabel, safeRight, safeScanner;
+            int leftVis, rightVis, scannerVis, fillLeft, fillRight, offset;
+            ComputeHudBottomMetrics(
+                leftNavKey, leftNavLabel, rightTagText, scannerLabel,
+                out safeLabel, out safeRight, out safeScanner,
+                out leftVis, out rightVis, out scannerVis,
+                out fillLeft, out fillRight, out offset);
+            if (offset < 0) return 0;
+            return layout.PadLeft + 1 + offset;
+        }
+
+        public static void AppendScannerArrows(StringBuilder sb, UiTheme theme, double phase)
+        {
+            int activeIdx = ((int)(phase * 4.5)) % 3;
+            if (activeIdx < 0) activeIdx = 0;
+            char arrowCh = TrueColorEnabled ? CH_TRI : '>';
+
+            sb.Append(NORM_SEQ);
+            sb.Append(Bg(theme.Panel));
+            for (int i = 0; i < 3; i++)
+            {
+                sb.Append(Fg(i == activeIdx ? theme.AccentA : STEEL_DIM));
+                sb.Append(arrowCh);
+            }
+        }
+
+        public static void AppendScannerPatch(StringBuilder sb, UiTheme theme, HudLayout layout, double phase)
+        {
+            if (layout.ScannerCol <= 0) return;
+            MoveCursor(sb, layout.BottomRow, layout.ScannerCol);
+            AppendScannerArrows(sb, theme, phase);
+        }
+
+        public static void AppendHudBottomCore(
+            StringBuilder sb,
+            UiTheme theme,
+            string leftNavKey,
+            string leftNavLabel,
+            string rightTagText,
+            string scannerLabel,
+            double phase,
+            bool highlightLeftKey)
+        {
+            string safeLabel, safeRight, safeScanner;
+            int leftVis, rightVis, scannerVis, fillLeft, fillRight, scannerArrowsOffset;
+            ComputeHudBottomMetrics(
+                leftNavKey, leftNavLabel, rightTagText, scannerLabel,
+                out safeLabel, out safeRight, out safeScanner,
+                out leftVis, out rightVis, out scannerVis,
+                out fillLeft, out fillRight, out scannerArrowsOffset);
 
             sb.Append(NORM_SEQ);
             sb.Append(Bg(theme.Panel));
@@ -954,8 +1129,8 @@ namespace DerrtyOptimizer
             int col = 0;
             if (!string.IsNullOrEmpty(leftNavKey))
             {
-                AppendBorderGrad(sb, theme, BOX_BL.ToString() + BOX_H + BOX_H, col);
-                col += 3;
+                AppendBorderGrad(sb, theme, BOX_BL.ToString() + BOX_H, col);
+                col += 2;
 
                 if (highlightLeftKey)
                 {
@@ -991,8 +1166,8 @@ namespace DerrtyOptimizer
             }
             else if (!string.IsNullOrEmpty(safeLabel))
             {
-                AppendBorderGrad(sb, theme, BOX_BL.ToString() + BOX_H + BOX_H + "[ ", col);
-                col += 5;
+                AppendBorderGrad(sb, theme, BOX_BL.ToString() + BOX_H + "[ ", col);
+                col += 4;
                 sb.Append(Fg(TEXT_SECONDARY));
                 sb.Append(safeLabel);
                 col += safeLabel.Length;
@@ -1005,8 +1180,28 @@ namespace DerrtyOptimizer
                 col += 1;
             }
 
-            AppendBorderGradRepeat(sb, theme, BOX_H, fill, col);
-            col += fill;
+            AppendBorderGradRepeat(sb, theme, BOX_H, fillLeft, col);
+            col += fillLeft;
+
+            if (scannerVis > 0)
+            {
+                AppendBorderGrad(sb, theme, "[ ", col);
+                col += 2;
+
+                AppendScannerArrows(sb, theme, phase);
+                col += 3;
+
+                sb.Append(' ');
+                sb.Append(Fg(STEEL_HI));
+                sb.Append(safeScanner);
+                col += 1 + safeScanner.Length;
+
+                AppendBorderGrad(sb, theme, " ]", col);
+                col += 2;
+
+                AppendBorderGradRepeat(sb, theme, BOX_H, fillRight, col);
+                col += fillRight;
+            }
 
             if (!string.IsNullOrEmpty(safeRight))
             {
@@ -1015,7 +1210,7 @@ namespace DerrtyOptimizer
                 sb.Append(Fg(TEXT_SECONDARY));
                 sb.Append(safeRight);
                 col += safeRight.Length;
-                AppendBorderGrad(sb, theme, " ]" + new string(BOX_H, 4) + BOX_BR, col);
+                AppendBorderGrad(sb, theme, " ]" + BOX_H + BOX_H + BOX_BR, col);
             }
             else
             {
@@ -1023,19 +1218,37 @@ namespace DerrtyOptimizer
             }
         }
 
-        public static void AppendHudBottom(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText, bool highlightLeftKey)
+        public static void AppendHudBottomCore(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText, bool highlightLeftKey)
+        {
+            AppendHudBottomCore(sb, theme, leftNavKey, leftNavLabel, rightTagText, "", 0.0, highlightLeftKey);
+        }
+
+        public static void AppendHudBottom(
+            StringBuilder sb,
+            UiTheme theme,
+            string leftNavKey,
+            string leftNavLabel,
+            string rightTagText,
+            string scannerLabel,
+            double phase,
+            bool highlightLeftKey)
         {
             sb.Append(Bg(theme.Canvas));
             sb.Append(LeftMargin());
-            AppendHudBottomCore(sb, theme, leftNavKey, leftNavLabel, rightTagText, highlightLeftKey);
+            AppendHudBottomCore(sb, theme, leftNavKey, leftNavLabel, rightTagText, scannerLabel, phase, highlightLeftKey);
             AppendRightShadow(sb, theme);
             sb.Append(CanvasEol());
             AppendBottomShadow(sb, theme);
         }
 
+        public static void AppendHudBottom(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText, bool highlightLeftKey)
+        {
+            AppendHudBottom(sb, theme, leftNavKey, leftNavLabel, rightTagText, "", 0.0, highlightLeftKey);
+        }
+
         public static void AppendHudBottom(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText)
         {
-            AppendHudBottom(sb, theme, leftNavKey, leftNavLabel, rightTagText, false);
+            AppendHudBottom(sb, theme, leftNavKey, leftNavLabel, rightTagText, "", 0.0, false);
         }
 
         public static void AppendPanelRowCore(StringBuilder sb, UiTheme theme, string innerContent)
@@ -1070,8 +1283,7 @@ namespace DerrtyOptimizer
         public static void AppendLogoRowInner(StringBuilder sb, UiTheme theme, int y, double phase)
         {
             string line = LOGO_LINES[y];
-            double shinePos = ((phase * 14.0) % 110.0) - 20.0;
-            double shade = y * 0.07;
+            double shinePos = ((phase * 18.0) % 105.0) - 18.0;
             bool hasLast = false;
             Rgb lastCol = new Rgb(0, 0, 0);
 
@@ -1088,23 +1300,184 @@ namespace DerrtyOptimizer
                 }
                 if (TrueColorEnabled)
                 {
-                    double wave = 0.5 + 0.5 * Math.Sin(x * 0.11 + y * 0.45 - phase);
-                    Rgb c = LerpRgb(theme.AccentA, theme.AccentB, wave);
-                    c = LerpRgb(c, theme.Panel, shade);
-                    double dist = Math.Abs((x - y * 2.5) - shinePos);
-                    if (dist < 5.5)
+                    double wave = 0.5 + 0.5 * Math.Sin(x * 0.14 - phase * 1.15);
+                    Rgb color;
+                    if (y == 0)
                     {
-                        double k = 1.0 - (dist / 5.5);
-                        c = LerpRgb(c, theme.Highlight, k * k * 0.72);
+                        color = LerpRgb(CHROME_MID, CHROME_TOP, 0.55 + 0.45 * wave);
                     }
-                    if (!hasLast || c.R != lastCol.R || c.G != lastCol.G || c.B != lastCol.B)
+                    else if (y == 1)
                     {
-                        sb.Append(Fg(c));
-                        lastCol = c;
+                        color = LerpRgb(HORIZON_DARK, CHROME_MID, 0.45 + 0.45 * wave);
+                    }
+                    else if (y == 2)
+                    {
+                        Rgb tint = LerpRgb(HORIZON_DARK, theme.AccentB, 0.18 * wave);
+                        color = LerpRgb(tint, CHROME_MID, 0.12 * (1.0 - wave));
+                    }
+                    else if (y == 3)
+                    {
+                        color = LerpRgb(theme.AccentA, theme.AccentB, wave);
+                    }
+                    else
+                    {
+                        color = LerpRgb(LerpRgb(theme.AccentB, theme.AccentA, wave * 0.5), theme.Panel, 0.28);
+                    }
+
+                    double dist = Math.Abs((x - y * 2.2) - shinePos);
+                    if (dist < 4.5)
+                    {
+                        double glow = 1.0 - (dist / 4.5);
+                        glow = glow * glow * 0.85;
+                        color = LerpRgb(color, PURE_WHITE, glow);
+                    }
+
+                    if (!hasLast || color.R != lastCol.R || color.G != lastCol.G || color.B != lastCol.B)
+                    {
+                        sb.Append(Fg(color));
+                        lastCol = color;
                         hasLast = true;
                     }
                 }
                 sb.Append(ch);
+            }
+        }
+
+        private static void AppendLogoLeftFlank(StringBuilder sb, UiTheme theme, int y)
+        {
+            sb.Append(NORM_SEQ);
+            sb.Append(Bg(theme.Panel));
+            if (y == 0)
+            {
+                sb.Append("  ");
+                sb.Append(Fg(theme.AccentA));
+                sb.Append('+');
+                sb.Append("  ");
+                sb.Append(Fg(STEEL_DIM));
+                sb.Append("::");
+                sb.Append("   ");
+            }
+            else if (y == 1)
+            {
+                sb.Append("  ");
+                sb.Append(Fg(STEEL_DIM));
+                sb.Append(TH_V);
+                sb.Append(' ');
+                sb.Append(Fg(STEEL_HI));
+                sb.Append("X64");
+                sb.Append("   ");
+            }
+            else if (y == 2)
+            {
+                sb.Append("  ");
+                sb.Append(Fg(theme.AccentB));
+                sb.Append(CH_CROSS);
+                sb.Append(' ');
+                sb.Append(Fg(STEEL_HI));
+                sb.Append("SYS");
+                sb.Append("   ");
+            }
+            else if (y == 3)
+            {
+                sb.Append("  ");
+                sb.Append(Fg(STEEL_DIM));
+                sb.Append(TH_V);
+                sb.Append(' ');
+                sb.Append(Fg(STEEL_HI));
+                sb.Append("2K6");
+                sb.Append("   ");
+            }
+            else
+            {
+                sb.Append("  ");
+                sb.Append(Fg(theme.AccentB));
+                sb.Append('+');
+                sb.Append("  ");
+                sb.Append(Fg(STEEL_DIM));
+                sb.Append("::");
+                sb.Append("   ");
+            }
+        }
+
+        public static void AppendEqBars(StringBuilder sb, UiTheme theme, double phase, int ramPct)
+        {
+            sb.Append(NORM_SEQ);
+            sb.Append(Bg(theme.Panel));
+            if (!TrueColorEnabled)
+            {
+                sb.Append("=====");
+                return;
+            }
+
+            int safeRam = (ramPct < 0) ? 0 : (ramPct > 100 ? 100 : ramPct);
+            double energy = 0.35 + (safeRam / 100.0) * 0.45;
+            for (int i = 0; i < 5; i++)
+            {
+                double v = 0.5 + 0.5 * Math.Sin(phase * (2.2 + i * 0.47) + i * 1.35);
+                double level = v * energy + 0.12;
+                if (level > 1.0) level = 1.0;
+                if (level < 0.0) level = 0.0;
+                int idx = (int)(level * (EQ_CHARS.Length - 1));
+                if (idx < 0) idx = 0;
+                if (idx >= EQ_CHARS.Length) idx = EQ_CHARS.Length - 1;
+                sb.Append(Fg(LerpRgb(theme.AccentB, theme.AccentA, level)));
+                sb.Append(EQ_CHARS[idx]);
+            }
+        }
+
+        private static void AppendLogoRightFlank(StringBuilder sb, UiTheme theme, int y, double phase, int ramPct)
+        {
+            sb.Append(NORM_SEQ);
+            sb.Append(Bg(theme.Panel));
+            if (y == 0)
+            {
+                sb.Append("   ");
+                sb.Append(Fg(STEEL_DIM));
+                sb.Append("::");
+                sb.Append("  ");
+                sb.Append(Fg(theme.AccentB));
+                sb.Append('+');
+                sb.Append("  ");
+            }
+            else if (y == 1)
+            {
+                sb.Append("   ");
+                if (TrueColorEnabled)
+                {
+                    sb.Append(Fg(STEEL_HI));
+                    sb.Append("\u2590\u258C\u2588\u258C\u2502");
+                }
+                else
+                {
+                    sb.Append("|||||");
+                }
+                sb.Append("  ");
+            }
+            else if (y == 2)
+            {
+                string chTag = string.IsNullOrEmpty(theme.ChannelTag) ? "CH.00" : theme.ChannelTag;
+                if (chTag.Length > 5) chTag = chTag.Substring(0, 5);
+                else if (chTag.Length < 5) chTag = chTag.PadRight(5);
+                sb.Append("   ");
+                sb.Append(Fg(TEXT_SECONDARY));
+                sb.Append(chTag);
+                sb.Append("  ");
+            }
+            else if (y == 3)
+            {
+                sb.Append("   ");
+                AppendEqBars(sb, theme, phase, ramPct);
+                sb.Append("  ");
+            }
+            else
+            {
+                sb.Append("   ");
+                sb.Append(Fg(STEEL_DIM));
+                sb.Append("::");
+                sb.Append("  ");
+                sb.Append(Fg(theme.AccentA));
+                sb.Append('+');
+                sb.Append("  ");
             }
         }
 
@@ -1117,34 +1490,46 @@ namespace DerrtyOptimizer
             }
         }
 
-        private static void FormatLiveMeta(int ramPct, string timeStr, out int leadDashes, out string ramStr, out string safeTime)
+        public static void AppendEqPatch(StringBuilder sb, UiTheme theme, HudLayout layout, double phase, int ramPct)
         {
-            ramStr = (ramPct >= 0) ? (ramPct.ToString() + "%") : "--%";
-            safeTime = (!string.IsNullOrEmpty(timeStr) && timeStr.Length == 5) ? timeStr : "--:--";
-            // "● LIVE  RAM " (12) + ramStr (2..4) + "  " (2) + safeTime (5) = 21..23
-            int bodyLen = 12 + ramStr.Length + 2 + safeTime.Length;
-            leadDashes = SYS_LIVE_SLOT_WIDTH - 1 - bodyLen;
-            if (leadDashes < 0) leadDashes = 0;
+            MoveCursor(sb, layout.EqRow, layout.EqCol);
+            AppendEqBars(sb, theme, phase, ramPct);
         }
 
         public static void AppendSysLiveZone(StringBuilder sb, UiTheme theme, int ramPct, string timeStr, double phase)
         {
-            int leadDashes;
+            int filledBars = 0;
             string ramStr;
-            string safeTime;
-            FormatLiveMeta(ramPct, timeStr, out leadDashes, out ramStr, out safeTime);
+            if (ramPct >= 0)
+            {
+                int clamped = (ramPct > 100) ? 100 : ramPct;
+                if (clamped > 0)
+                {
+                    filledBars = (int)Math.Round((clamped / 100.0) * 6.0);
+                    if (filledBars < 1) filledBars = 1;
+                    if (filledBars > 6) filledBars = 6;
+                }
+                ramStr = string.Format(CultureInfo.InvariantCulture, "{0,3}%", clamped);
+            }
+            else
+            {
+                ramStr = " --%";
+            }
+
+            string safeTime = (!string.IsNullOrEmpty(timeStr) && timeStr.Length == 8) ? timeStr : "--:--:--";
 
             double pulse = 0.5 + 0.5 * Math.Sin(phase * 1.4);
-            Rgb dotColor = LerpRgb(theme.BorderMuted, theme.AccentA, pulse);
+            Rgb dotColor = LerpRgb(STEEL_DIM, theme.AccentA, pulse);
+            bool isHighRam = (ramPct >= 80);
+            Rgb barFillCol = isHighRam ? RAM_CRIT_HI : theme.AccentA;
+            Rgb pctCol = isHighRam ? RAM_CRIT_HI : TEXT_PRIMARY;
+            char barFillCh = TrueColorEnabled ? CH_FULL : '#';
+            char barEmptyCh = TrueColorEnabled ? CH_SHADE_L : '-';
 
+            // Фиксированная ширина ровно 35 символов:
+            // "● LIVE  RAM [██░░░░]  24%  23:17:08"
             sb.Append(NORM_SEQ);
             sb.Append(Bg(theme.Panel));
-            if (leadDashes > 0)
-            {
-                sb.Append(Fg(theme.BorderMuted));
-                sb.Append(TH_H, leadDashes);
-            }
-            sb.Append(' ');
             sb.Append(Fg(dotColor));
             sb.Append(CH_DOT);
             sb.Append(' ');
@@ -1155,7 +1540,21 @@ namespace DerrtyOptimizer
             sb.Append("  ");
             sb.Append(Fg(TEXT_DIM));
             sb.Append("RAM ");
-            sb.Append(Fg(TEXT_PRIMARY));
+            sb.Append(Fg(STEEL_DIM));
+            sb.Append('[');
+            if (filledBars > 0)
+            {
+                sb.Append(Fg(barFillCol));
+                sb.Append(barFillCh, filledBars);
+            }
+            if (filledBars < 6)
+            {
+                sb.Append(Fg(STEEL_MID));
+                sb.Append(barEmptyCh, 6 - filledBars);
+            }
+            sb.Append(Fg(STEEL_DIM));
+            sb.Append("] ");
+            sb.Append(Fg(pctCol));
             sb.Append(ramStr);
             sb.Append("  ");
             sb.Append(Fg(TEXT_SECONDARY));
@@ -1168,18 +1567,12 @@ namespace DerrtyOptimizer
             AppendSysLiveZone(sb, theme, ramPct, timeStr, phase);
         }
 
-        public static void AppendSysDotPatch(StringBuilder sb, UiTheme theme, HudLayout layout, int ramPct, string timeStr, double phase)
+        public static void AppendSysDotPatch(StringBuilder sb, UiTheme theme, HudLayout layout, double phase)
         {
-            int leadDashes;
-            string ramStr;
-            string safeTime;
-            FormatLiveMeta(ramPct, timeStr, out leadDashes, out ramStr, out safeTime);
-
-            int dotCol = layout.SysLiveCol + leadDashes + 1;
             double pulse = 0.5 + 0.5 * Math.Sin(phase * 1.4);
-            Rgb dotColor = LerpRgb(theme.BorderMuted, theme.AccentA, pulse);
+            Rgb dotColor = LerpRgb(STEEL_DIM, theme.AccentA, pulse);
 
-            MoveCursor(sb, layout.SysRow, dotCol);
+            MoveCursor(sb, layout.SysRow, layout.SysLiveCol);
             sb.Append(NORM_SEQ);
             sb.Append(Bg(theme.Panel));
             sb.Append(Fg(dotColor));
@@ -1191,17 +1584,14 @@ namespace DerrtyOptimizer
             // Ровно 1 пустая строка над логотипом
             AppendPanelEmpty(sb, theme);
 
-            // 5 строк логотипа (62 символа + по 10 пробелов слева и справа = 82)
-            string sidePad = new string(' ', 10);
+            // 5 строк логотипа: левый фланг (10) + логотип (62) + правый фланг (10) = 82
             for (int y = 0; y < LOGO_LINES.Length; y++)
             {
                 StringBuilder rowSb = new StringBuilder(1024);
                 rowSb.Append(Bg(theme.Panel));
-                rowSb.Append(sidePad);
+                AppendLogoLeftFlank(rowSb, theme, y);
                 AppendLogoRowInner(rowSb, theme, y, phase);
-                rowSb.Append(NORM_SEQ);
-                rowSb.Append(Bg(theme.Panel));
-                rowSb.Append(sidePad);
+                AppendLogoRightFlank(rowSb, theme, y, phase, ramPct);
                 AppendPanelRow(sb, theme, rowSb.ToString());
             }
 
@@ -1217,16 +1607,16 @@ namespace DerrtyOptimizer
 
         public static void AppendLogoBlock(StringBuilder sb, UiTheme theme, string hwLine)
         {
-            AppendLogoBlock(sb, theme, hwLine, 0.0, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm"));
+            AppendLogoBlock(sb, theme, hwLine, 0.0, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm:ss"));
         }
 
         public static void AppendSysDivider(StringBuilder sb, UiTheme theme, string hwLine, int ramPct, string timeStr, double phase)
         {
-            // ╟──[ SYS ]── (13) + hw (<=42) + " " (1) + fill (>=1) + LIVE_SLOT (24) + " ─╢" (3) = 84
-            const int leftBudget = OUTER_WIDTH - SYS_LIVE_SLOT_WIDTH - 3; // 57
-            const int maxHw = leftBudget - 15; // 42
+            // ╟─[ SYS ]─ (11) + hw (<=32) + " " (1) + fill (>=1) + " " (1) + LIVE_SLOT (35) + " ─╢" (3) = 84
+            const int leftBudget = OUTER_WIDTH - SYS_LIVE_SLOT_WIDTH - 4; // 45
+            const int maxHw = leftBudget - 13; // 32
             string hw = TruncatePlain(string.IsNullOrEmpty(hwLine) ? "Система Windows" : hwLine, maxHw);
-            int fill = leftBudget - (13 + hw.Length + 1);
+            int fill = leftBudget - (11 + hw.Length + 1);
             if (fill < 1) fill = 1;
 
             Rgb bracketCol = CardBracketColor(theme);
@@ -1236,8 +1626,7 @@ namespace DerrtyOptimizer
             sb.Append(Bg(theme.Panel));
             sb.Append(Fg(theme.AccentA));
             sb.Append(BOX_SL);
-            sb.Append(Fg(theme.BorderMuted));
-            sb.Append(TH_H);
+            sb.Append(Fg(STEEL_MID));
             sb.Append(TH_H);
             sb.Append(Fg(bracketCol));
             sb.Append('[');
@@ -1247,22 +1636,22 @@ namespace DerrtyOptimizer
             sb.Append(Normal());
             sb.Append(Fg(bracketCol));
             sb.Append(']');
-            sb.Append(Fg(theme.BorderMuted));
-            sb.Append(TH_H);
+            sb.Append(Fg(STEEL_MID));
             sb.Append(TH_H);
             sb.Append(' ');
             sb.Append(Fg(TEXT_SECONDARY));
             sb.Append(hw);
             sb.Append(' ');
-            sb.Append(Fg(theme.BorderMuted));
+            sb.Append(Fg(STEEL_MID));
             sb.Append(TH_H, fill);
+            sb.Append(' ');
 
             AppendSysLiveZone(sb, theme, ramPct, timeStr, phase);
 
             sb.Append(NORM_SEQ);
             sb.Append(Bg(theme.Panel));
             sb.Append(' ');
-            sb.Append(Fg(theme.BorderMuted));
+            sb.Append(Fg(STEEL_MID));
             sb.Append(TH_H);
             sb.Append(Fg(theme.AccentB));
             sb.Append(BOX_SR);
@@ -1272,12 +1661,12 @@ namespace DerrtyOptimizer
 
         public static void AppendSysDivider(StringBuilder sb, UiTheme theme, string hwLine)
         {
-            AppendSysDivider(sb, theme, hwLine, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm"), 0.0);
+            AppendSysDivider(sb, theme, hwLine, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm:ss"), 0.0);
         }
 
         public static string BuildWideCardTopInner(UiTheme theme, string titlePrefix, string titleText, string rightTag, bool active)
         {
-            Rgb borderCol = active ? theme.AccentA : theme.BorderMuted;
+            Rgb borderCol = active ? theme.AccentA : STEEL_BEVEL_TOP;
             Rgb bgCol = active ? theme.CardActive : theme.Card;
             Rgb bracketCol = CardBracketColor(theme);
             char tl = active ? BOX_TL : TH_TL;
@@ -1390,7 +1779,7 @@ namespace DerrtyOptimizer
 
         private static string BuildHalfCardTop(UiTheme theme, string numKey, string label, bool active, string badge)
         {
-            Rgb borderCol = active ? theme.AccentA : theme.BorderMuted;
+            Rgb borderCol = active ? theme.AccentA : STEEL_BEVEL_TOP;
             Rgb bgCol = active ? theme.CardActive : theme.Card;
             Rgb bracketCol = CardBracketColor(theme);
             Rgb keyCol = active ? theme.Highlight : theme.AccentA;
@@ -1432,7 +1821,7 @@ namespace DerrtyOptimizer
             string lead;
             if (active && safeText.Length > 0)
             {
-                lead = " " + Fg(theme.Highlight) + CH_TRI + " ";
+                lead = " " + Fg(theme.Highlight) + (TrueColorEnabled ? CH_TRI : '>') + " ";
             }
             else
             {
@@ -1557,8 +1946,8 @@ namespace DerrtyOptimizer
         public static void DrawStandaloneCard(StringBuilder sb, string title, List<string> rows, Rgb accentRgb)
         {
             UiTheme theme = CurrentTheme;
-            Rgb bracketCol = LerpRgb(theme.BorderMuted, accentRgb, 0.5);
-            string topLeft = Fg(theme.BorderMuted) + TH_TL + TH_H + TH_H +
+            Rgb bracketCol = LerpRgb(STEEL_HI, accentRgb, 0.5);
+            string topLeft = Fg(STEEL_BEVEL_TOP) + TH_TL + TH_H + TH_H +
                 Fg(bracketCol) + "[" +
                 Fg(accentRgb) + Bold() + " " + CH_SQ + " " + title + " " + Normal() +
                 Fg(bracketCol) + "]";
@@ -1567,7 +1956,7 @@ namespace DerrtyOptimizer
 
             sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
             sb.Append(topLeft);
-            sb.Append(Fg(theme.BorderMuted));
+            sb.Append(Fg(STEEL_BEVEL_TOP));
             sb.Append(TH_H, fill);
             sb.Append(TH_TR);
             sb.Append(CanvasEol());
