@@ -31,38 +31,38 @@ namespace DerrtyOptimizer
     {
         public string Name;
         public string HudTitle;
-        public string ChannelTag;
-        public string ScannerLabel;
         public Rgb Canvas;
         public Rgb Panel;
         public Rgb Card;
         public Rgb CardActive;
+        public Rgb CardShadow;
         public Rgb BorderMuted;
         public Rgb Shadow;
-        public Rgb AccentA;
-        public Rgb AccentB;
+        public Rgb AccentLight;
+        public Rgb AccentDeep;
+        public Rgb ExtrudeDark;
         public Rgb Highlight;
         public Rgb TextPrimary;
         public Rgb TextSecondary;
         public Rgb TextDim;
         public ConsoleColor FallbackAccent;
 
-        public Rgb Accent { get { return AccentA; } }
+        public Rgb Accent { get { return AccentLight; } }
         public Rgb BgActiveCard { get { return CardActive; } }
 
         public UiTheme(
             string name,
             string hudTitle,
-            string channelTag,
-            string scannerLabel,
             Rgb canvas,
             Rgb panel,
             Rgb card,
             Rgb cardActive,
+            Rgb cardShadow,
             Rgb borderMuted,
             Rgb shadow,
-            Rgb accentA,
-            Rgb accentB,
+            Rgb accentLight,
+            Rgb accentDeep,
+            Rgb extrudeDark,
             Rgb highlight,
             Rgb textPrimary,
             Rgb textSecondary,
@@ -71,16 +71,16 @@ namespace DerrtyOptimizer
         {
             Name = name;
             HudTitle = hudTitle;
-            ChannelTag = channelTag;
-            ScannerLabel = scannerLabel;
             Canvas = canvas;
             Panel = panel;
             Card = card;
             CardActive = cardActive;
+            CardShadow = cardShadow;
             BorderMuted = borderMuted;
             Shadow = shadow;
-            AccentA = accentA;
-            AccentB = accentB;
+            AccentLight = accentLight;
+            AccentDeep = accentDeep;
+            ExtrudeDark = extrudeDark;
             Highlight = highlight;
             TextPrimary = textPrimary;
             TextSecondary = textSecondary;
@@ -102,12 +102,9 @@ namespace DerrtyOptimizer
         public int TopRow;
         public int LogoRow;
         public int LogoCol;
-        public int EqRow;
-        public int EqCol;
         public int SysRow;
         public int SysLiveCol;
         public int BottomRow;
-        public int ScannerCol;
         public int PromptRow;
         public int BoxLeftCol;
         public int CardInnerCol;
@@ -130,70 +127,64 @@ namespace DerrtyOptimizer
         public const int CARD_WIDE           = 78;
         public const int CARD_HALF           = 37;
         public const int SYS_LIVE_SLOT_WIDTH = 35;
+        public const int LOGO_3D_ROWS        = 6;
+        public const int LOGO_3D_COLS        = 63;
+        public const int LOGO_PAD_LEFT       = 9;
+        public const int LOGO_PAD_RIGHT      = 10;
 
         // Двойная внешняя рамка с разделителем (одинаковый вид в Windows Terminal и conhost)
-        public const char BOX_TL = '\u2554'; // ╔
-        public const char BOX_H  = '\u2550'; // ═
-        public const char BOX_TR = '\u2557'; // ╗
-        public const char BOX_V  = '\u2551'; // ║
-        public const char BOX_BL = '\u255A'; // ╚
-        public const char BOX_BR = '\u255D'; // ╝
-        public const char BOX_SL = '\u255F'; // ╟
-        public const char BOX_SR = '\u2562'; // ╢
+        public const char BOX_TL = '\u2554'; // U+2554
+        public const char BOX_H  = '\u2550'; // U+2550
+        public const char BOX_TR = '\u2557'; // U+2557
+        public const char BOX_V  = '\u2551'; // U+2551
+        public const char BOX_BL = '\u255A'; // U+255A
+        public const char BOX_BR = '\u255D'; // U+255D
+        public const char BOX_SL = '\u255F'; // U+255F
+        public const char BOX_SR = '\u2562'; // U+2562
 
         // Тонкие внутренние рамки карточек
-        public const char TH_TL = '\u250C'; // ┌
-        public const char TH_H  = '\u2500'; // ─
-        public const char TH_TR = '\u2510'; // ┐
-        public const char TH_V  = '\u2502'; // │
-        public const char TH_BL = '\u2514'; // └
-        public const char TH_BR = '\u2518'; // ┘
+        public const char TH_TL = '\u250C'; // U+250C
+        public const char TH_H  = '\u2500'; // U+2500
+        public const char TH_TR = '\u2510'; // U+2510
+        public const char TH_V  = '\u2502'; // U+2502
+        public const char TH_BL = '\u2514'; // U+2514
+        public const char TH_BR = '\u2518'; // U+2518
 
         // Безопасные моноширинные глифы (строго Unicode-escape)
-        public const char CH_FULL    = '\u2588'; // █
-        public const char CH_UP      = '\u2580'; // ▀
-        public const char CH_LOW     = '\u2584'; // ▄
-        public const char CH_LEFT    = '\u258C'; // ▌
-        public const char CH_RIGHT   = '\u2590'; // ▐
-        public const char CH_SHADE_L = '\u2591'; // ░
-        public const char CH_SHADE_M = '\u2592'; // ▒
-        public const char CH_SHADE_D = '\u2593'; // ▓
-        public const char CH_CROSS   = '\u253C'; // ┼
-        public const char CH_SQ      = '\u25A0'; // ■
-        public const char CH_DOT     = '\u25CF'; // ●
-        public const char CH_TRI     = '\u25B8'; // ▸
-        public const char CH_UP_A    = '\u2191'; // ↑
-        public const char CH_DN_A    = '\u2193'; // ↓
-        public const char CH_LT_A    = '\u2190'; // ←
-        public const char CH_ARROW   = '\u2192'; // →
-        public const char CH_DASH    = '\u2014'; // —
-        public const char CH_BUL     = '\u2022'; // •
-        public const char CH_DAQ     = '\u00BB'; // »
+        public const char CH_FULL    = '\u2588'; // U+2588 full block
+        public const char CH_UP      = '\u2580'; // U+2580 upper half block
+        public const char CH_LOW     = '\u2584'; // U+2584 lower half block
+        public const char CH_SHADE_L = '\u2591'; // U+2591 light shade (only for 6-segment RAM bar)
+        public const char CH_SQ      = '\u25A0'; // U+25A0 black square
+        public const char CH_DOT     = '\u25CF'; // U+25CF black circle
+        public const char CH_TRI     = '\u25B8'; // U+25B8 small right triangle
+        public const char CH_UP_A    = '\u2191'; // U+2191 up arrow
+        public const char CH_DN_A    = '\u2193'; // U+2193 down arrow
+        public const char CH_LT_A    = '\u2190'; // U+2190 left arrow
+        public const char CH_ARROW   = '\u2192'; // U+2192 right arrow
+        public const char CH_DASH    = '\u2014'; // U+2014 em dash
+        public const char CH_BUL     = '\u2022'; // U+2022 bullet
+        public const char CH_DAQ     = '\u00BB'; // U+00BB right guillemet
 
-        private static readonly char[] EQ_CHARS = new char[]
-        {
-            '\u2581', '\u2582', '\u2583', '\u2584',
-            '\u2585', '\u2586', '\u2587', '\u2588'
-        };
+        // Единый металлический корпус (для всех 4 экранов и подэкранов)
+        public static readonly Rgb TITAN_CANVAS         = new Rgb(16, 20, 29);
+        public static readonly Rgb TITAN_WINDOW_SHADOW  = new Rgb(5, 7, 11);
+        public static readonly Rgb TITAN_PANEL          = new Rgb(21, 26, 37);
+        public static readonly Rgb TITAN_CARD_SHADOW    = new Rgb(10, 13, 20);
+        public static readonly Rgb TITAN_CARD           = new Rgb(28, 35, 49);
+        public static readonly Rgb TITAN_TEXT_PRIMARY   = new Rgb(240, 245, 252);
+        public static readonly Rgb TITAN_TEXT_SECONDARY = new Rgb(146, 159, 182);
+        public static readonly Rgb TITAN_TEXT_DIM       = new Rgb(104, 118, 142);
 
-        // Единый холодный корпус Dark Titanium (общий для всех 4 экранов и подэкранов)
-        public static readonly Rgb TITAN_CANVAS         = new Rgb(7, 8, 12);
-        public static readonly Rgb TITAN_PANEL          = new Rgb(11, 13, 19);
-        public static readonly Rgb TITAN_CARD           = new Rgb(17, 21, 30);
-        public static readonly Rgb TITAN_SHADOW         = new Rgb(3, 4, 6);
-        public static readonly Rgb STEEL_HI             = new Rgb(148, 166, 194);
-        public static readonly Rgb STEEL_BEVEL_TOP      = new Rgb(68, 82, 108);
-        public static readonly Rgb STEEL_MID            = new Rgb(44, 54, 72);
-        public static readonly Rgb STEEL_DIM            = new Rgb(72, 84, 106);
-        public static readonly Rgb TITAN_TEXT_PRIMARY   = new Rgb(238, 244, 255);
-        public static readonly Rgb TITAN_TEXT_SECONDARY = new Rgb(132, 145, 168);
-        public static readonly Rgb TITAN_TEXT_DIM       = new Rgb(96, 110, 134);
+        // 3D-фаски (матовый металл без неона)
+        public static readonly Rgb FRAME_LIGHT          = new Rgb(148, 165, 192);
+        public static readonly Rgb FRAME_CORNER         = new Rgb(98, 114, 140);
+        public static readonly Rgb FRAME_DARK           = new Rgb(58, 70, 92);
+        public static readonly Rgb CARD_BEVEL_LIGHT     = new Rgb(92, 108, 134);
+        public static readonly Rgb CARD_BEVEL_DARK      = new Rgb(38, 47, 66);
 
-        // Константы шейдера Liquid Chrome
-        private static readonly Rgb CHROME_TOP   = new Rgb(245, 250, 255);
-        private static readonly Rgb CHROME_MID   = new Rgb(168, 188, 216);
-        private static readonly Rgb HORIZON_DARK = new Rgb(34, 44, 64);
-        private static readonly Rgb PURE_WHITE   = new Rgb(255, 255, 255);
+        // Мягкий белый блик для шейдера 3D-логотипа и фокуса
+        private static readonly Rgb SHINE_WHITE         = new Rgb(245, 250, 255);
 
         // Семантические цвета статусов
         public static readonly Rgb SEM_OK      = new Rgb(16, 185, 129);
@@ -202,21 +193,21 @@ namespace DerrtyOptimizer
         public static readonly Rgb SEM_INFO    = new Rgb(56, 189, 248);
         public static readonly Rgb RAM_CRIT_HI = new Rgb(255, 60, 90);
 
-        // 4 Y2K LED-темы на едином корпусе Dark Titanium
+        // 4 однотоновые гармоничные темы на едином металлическом корпусе
         public static readonly UiTheme ThemeStartHub = new UiTheme(
             "START HUB",
             "OPTIMIZER // START HUB",
-            "CH.00",
-            "Y2K.CORE // READY",
             TITAN_CANVAS,
             TITAN_PANEL,
             TITAN_CARD,
-            new Rgb(14, 34, 48),
-            STEEL_MID,
-            TITAN_SHADOW,
-            new Rgb(0, 240, 255),
-            new Rgb(41, 121, 255),
-            new Rgb(245, 250, 255),
+            new Rgb(24, 44, 64),
+            TITAN_CARD_SHADOW,
+            FRAME_DARK,
+            TITAN_WINDOW_SHADOW,
+            new Rgb(138, 222, 255),
+            new Rgb(14, 155, 224),
+            new Rgb(20, 60, 92),
+            SHINE_WHITE,
             TITAN_TEXT_PRIMARY,
             TITAN_TEXT_SECONDARY,
             TITAN_TEXT_DIM,
@@ -225,36 +216,36 @@ namespace DerrtyOptimizer
         public static readonly UiTheme ThemeDesktop = new UiTheme(
             "DESKTOP",
             "OPTIMIZER // DESKTOP",
-            "CH.01",
-            "DESKTOP // OVERCLOCK",
             TITAN_CANVAS,
             TITAN_PANEL,
             TITAN_CARD,
-            new Rgb(24, 36, 18),
-            STEEL_MID,
-            TITAN_SHADOW,
-            new Rgb(184, 255, 0),
-            new Rgb(0, 230, 184),
-            new Rgb(245, 255, 220),
+            new Rgb(38, 30, 62),
+            TITAN_CARD_SHADOW,
+            FRAME_DARK,
+            TITAN_WINDOW_SHADOW,
+            new Rgb(204, 160, 255),
+            new Rgb(130, 74, 232),
+            new Rgb(72, 42, 130),
+            SHINE_WHITE,
             TITAN_TEXT_PRIMARY,
             TITAN_TEXT_SECONDARY,
             TITAN_TEXT_DIM,
-            ConsoleColor.Green);
+            ConsoleColor.Magenta);
 
         public static readonly UiTheme ThemeLaptop = new UiTheme(
             "LAPTOP",
             "OPTIMIZER // LAPTOP",
-            "CH.02",
-            "LAPTOP // ECO.SAFE",
             TITAN_CANVAS,
             TITAN_PANEL,
             TITAN_CARD,
-            new Rgb(38, 24, 16),
-            STEEL_MID,
-            TITAN_SHADOW,
-            new Rgb(255, 102, 0),
-            new Rgb(255, 196, 0),
-            new Rgb(255, 244, 214),
+            new Rgb(48, 37, 26),
+            TITAN_CARD_SHADOW,
+            FRAME_DARK,
+            TITAN_WINDOW_SHADOW,
+            new Rgb(255, 214, 102),
+            new Rgb(232, 128, 24),
+            new Rgb(84, 46, 16),
+            SHINE_WHITE,
             TITAN_TEXT_PRIMARY,
             TITAN_TEXT_SECONDARY,
             TITAN_TEXT_DIM,
@@ -263,25 +254,26 @@ namespace DerrtyOptimizer
         public static readonly UiTheme ThemeBenchmark = new UiTheme(
             "BENCHMARK HUB",
             "OPTIMIZER // BENCHMARK HUB",
-            "CH.03",
-            "BENCH // TELEMETRY",
             TITAN_CANVAS,
             TITAN_PANEL,
             TITAN_CARD,
-            new Rgb(40, 16, 30),
-            STEEL_MID,
-            TITAN_SHADOW,
-            new Rgb(255, 42, 133),
-            new Rgb(0, 240, 255),
-            new Rgb(255, 235, 245),
+            new Rgb(22, 46, 40),
+            TITAN_CARD_SHADOW,
+            FRAME_DARK,
+            TITAN_WINDOW_SHADOW,
+            new Rgb(118, 236, 190),
+            new Rgb(16, 178, 124),
+            new Rgb(16, 68, 52),
+            SHINE_WHITE,
             TITAN_TEXT_PRIMARY,
             TITAN_TEXT_SECONDARY,
             TITAN_TEXT_DIM,
-            ConsoleColor.Magenta);
+            ConsoleColor.Green);
 
         // Активная палитра поверхностей и текста (автоматически наследуется всеми подэкранами)
         public static Rgb BG_CANVAS      { get { return CurrentTheme.Canvas; } }
         public static Rgb BG_SHADOW      { get { return CurrentTheme.Shadow; } }
+        public static Rgb BG_CARD_SHADOW { get { return CurrentTheme.CardShadow; } }
         public static Rgb BG_PANEL       { get { return CurrentTheme.Panel; } }
         public static Rgb BG_CARD        { get { return CurrentTheme.Card; } }
         public static Rgb BORDER_MUTED   { get { return CurrentTheme.BorderMuted; } }
@@ -298,6 +290,65 @@ namespace DerrtyOptimizer
             "\u2588\u2588\u2584  \u2584\u2588\u2588 \u2588\u2588        \u2588\u2588   \u2588\u2588 \u2588\u2588  \u2588  \u2588\u2588 \u2588\u2588  \u2584\u2588\u2588\u2580   \u2588\u2588     \u2588\u2588  \u2580\u2588\u2588",
             " \u2580\u2588\u2588\u2588\u2588\u2580  \u2588\u2588        \u2588\u2588   \u2588\u2588 \u2588\u2588     \u2588\u2588 \u2588\u2588 \u2588\u2588\u2588\u2588\u2588\u2588\u2588 \u2588\u2588\u2588\u2588\u2588\u2588 \u2588\u2588   \u2588\u2588"
         };
+
+        // Статический кэш 2-слойной 3D-сетки логотипа (6x63, без аллокаций на тике)
+        private static readonly int[,] Logo3DLayer = new int[LOGO_3D_ROWS, LOGO_3D_COLS];
+        private static readonly char[,] Logo3DChar = new char[LOGO_3D_ROWS, LOGO_3D_COLS];
+
+        static UiCore()
+        {
+            int rows = LOGO_LINES.Length;
+            int cols = LOGO_LINES[0].Length;
+
+            for (int y = 0; y < LOGO_3D_ROWS; y++)
+            {
+                for (int x = 0; x < LOGO_3D_COLS; x++)
+                {
+                    Logo3DLayer[y, x] = 0;
+                    Logo3DChar[y, x] = ' ';
+                }
+            }
+
+            // Проход 1: экструзия (layer = 1, сдвиг +1 вправо, +1 вниз)
+            for (int y = 0; y < rows; y++)
+            {
+                string line = LOGO_LINES[y];
+                int lineLen = (line.Length < cols) ? line.Length : cols;
+                for (int x = 0; x < lineLen; x++)
+                {
+                    char ch = line[x];
+                    if (ch == ' ') continue;
+
+                    int ny = y + 1;
+                    int nx = x + 1;
+                    if (y == rows - 1)
+                    {
+                        if (ch == CH_UP) continue;
+                        Logo3DLayer[ny, nx] = 1;
+                        Logo3DChar[ny, nx] = CH_UP;
+                    }
+                    else
+                    {
+                        Logo3DLayer[ny, nx] = 1;
+                        Logo3DChar[ny, nx] = ch;
+                    }
+                }
+            }
+
+            // Проход 2: лицевая грань (layer = 2, без сдвига)
+            for (int y = 0; y < rows; y++)
+            {
+                string line = LOGO_LINES[y];
+                int lineLen = (line.Length < cols) ? line.Length : cols;
+                for (int x = 0; x < lineLen; x++)
+                {
+                    char ch = line[x];
+                    if (ch == ' ') continue;
+                    Logo3DLayer[y, x] = 2;
+                    Logo3DChar[y, x] = ch;
+                }
+            }
+        }
 
         public static bool TrueColorEnabled = false;
         public static UiTheme CurrentTheme = ThemeStartHub;
@@ -408,72 +459,37 @@ namespace DerrtyOptimizer
             return new Rgb(r, g, bl);
         }
 
-        public static Rgb CardBracketColor(UiTheme theme)
-        {
-            return LerpRgb(STEEL_HI, theme.AccentA, 0.5);
-        }
-
-        public static Rgb BorderGradColor(UiTheme theme, int col)
-        {
-            if (col <= 0) return theme.AccentA;
-            if (col >= OUTER_WIDTH - 1) return theme.AccentB;
-            double t = (double)col / (OUTER_WIDTH - 1);
-            if (t <= 0.5)
-            {
-                return LerpRgb(theme.AccentA, STEEL_HI, t * 2.0);
-            }
-            return LerpRgb(STEEL_HI, theme.AccentB, (t - 0.5) * 2.0);
-        }
-
-        private static void AppendBorderGrad(StringBuilder sb, UiTheme theme, string text, int startCol)
-        {
-            if (string.IsNullOrEmpty(text)) return;
-            if (!TrueColorEnabled)
-            {
-                sb.Append(text);
-                return;
-            }
-            bool hasLast = false;
-            Rgb last = new Rgb(0, 0, 0);
-            for (int i = 0; i < text.Length; i++)
-            {
-                Rgb c = BorderGradColor(theme, startCol + i);
-                if (!hasLast || c.R != last.R || c.G != last.G || c.B != last.B)
-                {
-                    sb.Append(Fg(c));
-                    last = c;
-                    hasLast = true;
-                }
-                sb.Append(text[i]);
-            }
-        }
-
-        private static void AppendBorderGradRepeat(StringBuilder sb, UiTheme theme, char ch, int count, int startCol)
-        {
-            if (count <= 0) return;
-            if (!TrueColorEnabled)
-            {
-                sb.Append(ch, count);
-                return;
-            }
-            bool hasLast = false;
-            Rgb last = new Rgb(0, 0, 0);
-            for (int i = 0; i < count; i++)
-            {
-                Rgb c = BorderGradColor(theme, startCol + i);
-                if (!hasLast || c.R != last.R || c.G != last.G || c.B != last.B)
-                {
-                    sb.Append(Fg(c));
-                    last = c;
-                    hasLast = true;
-                }
-                sb.Append(ch);
-            }
-        }
-
         public static void MoveCursor(StringBuilder sb, int row1, int col1)
         {
-            sb.AppendFormat("\u001b[{0};{1}H", row1, col1);
+            sb.Append("\u001b[");
+            sb.Append(row1);
+            sb.Append(';');
+            sb.Append(col1);
+            sb.Append('H');
+        }
+
+        public static void AppendFg(StringBuilder sb, Rgb c)
+        {
+            if (!TrueColorEnabled) return;
+            sb.Append("\u001b[38;2;");
+            sb.Append(c.R);
+            sb.Append(';');
+            sb.Append(c.G);
+            sb.Append(';');
+            sb.Append(c.B);
+            sb.Append('m');
+        }
+
+        public static void AppendBg(StringBuilder sb, Rgb c)
+        {
+            if (!TrueColorEnabled) return;
+            sb.Append("\u001b[48;2;");
+            sb.Append(c.R);
+            sb.Append(';');
+            sb.Append(c.G);
+            sb.Append(';');
+            sb.Append(c.B);
+            sb.Append('m');
         }
 
         public static string Fg(int r, int g, int b)
@@ -623,13 +639,10 @@ namespace DerrtyOptimizer
             layout.CanAnimate = canAnimate;
             layout.TopRow = padTop + 1;
             layout.LogoRow = layout.TopRow + 2;
-            layout.LogoCol = padLeft + 12;
-            layout.EqRow = layout.LogoRow + 3;
-            layout.EqCol = padLeft + 77;
+            layout.LogoCol = padLeft + 1 + LOGO_PAD_LEFT + 1; // padLeft + 11
             layout.SysRow = layout.TopRow + 8;
             layout.SysLiveCol = padLeft + (OUTER_WIDTH - SYS_LIVE_SLOT_WIDTH - 3) + 1; // padLeft + 47
             layout.BottomRow = layout.TopRow + frameBodyRows - 1;
-            layout.ScannerCol = 0;
             layout.PromptRow = layout.TopRow + frameBodyRows + (drawShadow ? 1 : 0) + 1;
             layout.BoxLeftCol = padLeft + 1;
             layout.CardInnerCol = padLeft + 5;
@@ -704,18 +717,18 @@ namespace DerrtyOptimizer
 
         public static Rgb ResolveSemanticColor(ConsoleColor cc, ConsoleColor currentFallbackAccent)
         {
-            if (cc == currentFallbackAccent) return CurrentTheme.AccentA;
+            if (cc == currentFallbackAccent) return CurrentTheme.AccentLight;
             switch (cc)
             {
                 case ConsoleColor.Green:    return SEM_OK;
                 case ConsoleColor.Yellow:   return SEM_WARN;
                 case ConsoleColor.Red:      return SEM_ERR;
                 case ConsoleColor.Cyan:     return SEM_INFO;
-                case ConsoleColor.Magenta:  return ThemeBenchmark.AccentA;
+                case ConsoleColor.Magenta:  return ThemeDesktop.AccentLight;
                 case ConsoleColor.White:    return TEXT_PRIMARY;
                 case ConsoleColor.Gray:     return TEXT_PRIMARY;
                 case ConsoleColor.DarkGray: return TEXT_SECONDARY;
-                default:                    return CurrentTheme.AccentA;
+                default:                    return CurrentTheme.AccentLight;
             }
         }
 
@@ -813,9 +826,9 @@ namespace DerrtyOptimizer
                     CanvasEol() +
                     Bg(BG_CANVAS) +
                     pad +
-                    BOLD_SEQ + Fg(CurrentTheme.AccentA) + CH_DAQ + " " +
+                    BOLD_SEQ + Fg(CurrentTheme.AccentLight) + CH_DAQ + " " +
                     NORM_SEQ + Fg(TEXT_PRIMARY) + promptText +
-                    Fg(CurrentTheme.AccentA) + " > " +
+                    Fg(CurrentTheme.AccentLight) + " > " +
                     Fg(TEXT_PRIMARY));
             }
             else
@@ -835,7 +848,7 @@ namespace DerrtyOptimizer
                 Console.Write(
                     Bg(BG_CANVAS) +
                     pad +
-                    BOLD_SEQ + Fg(CurrentTheme.AccentA) + CH_DAQ + " " +
+                    BOLD_SEQ + Fg(CurrentTheme.AccentLight) + CH_DAQ + " " +
                     NORM_SEQ + Fg(TEXT_PRIMARY) + promptText);
             }
             else
@@ -848,24 +861,23 @@ namespace DerrtyOptimizer
 
         public static void AppendInteractivePrompt(StringBuilder sb, UiTheme theme, string rangeHint, string digitBuf, string errorHint)
         {
-            Rgb bracketCol = CardBracketColor(theme);
-            sb.Append(NORM_SEQ);
+            sb.Append(Normal());
             sb.Append(Bg(theme.Canvas));
             sb.Append(LeftMargin());
             sb.Append(Bold());
-            sb.Append(Fg(theme.AccentA));
+            sb.Append(Fg(theme.AccentLight));
             sb.Append(CH_DAQ);
             sb.Append(' ');
             sb.Append(Normal());
             sb.Append(Fg(TEXT_PRIMARY));
             sb.Append("Выбор ");
-            sb.Append(Fg(bracketCol));
+            sb.Append(Fg(FRAME_CORNER));
             sb.Append('[');
             sb.Append(Fg(TEXT_SECONDARY));
             sb.Append(rangeHint);
-            sb.Append(Fg(bracketCol));
+            sb.Append(Fg(FRAME_CORNER));
             sb.Append("] ");
-            sb.Append(Fg(theme.AccentA));
+            sb.Append(Fg(theme.AccentLight));
             sb.Append(TrueColorEnabled ? CH_TRI : '>');
             sb.Append(' ');
             sb.Append(Bold());
@@ -875,7 +887,7 @@ namespace DerrtyOptimizer
                 sb.Append(digitBuf);
             }
             sb.Append(Normal());
-            sb.Append(Fg(theme.AccentA));
+            sb.Append(Fg(theme.AccentLight));
             sb.Append('_');
             if (!string.IsNullOrEmpty(errorHint))
             {
@@ -918,191 +930,50 @@ namespace DerrtyOptimizer
             string ver = VersionTag;
             string rightInner1 = " DERRTY ";
             string rightInner2 = " " + ver + " ";
-            // [ + " " + ▐▌ + " DERRTY " + • + " v2.0 " + ] + ══ + ╗
-            int rightVis = 1 + 1 + 2 + rightInner1.Length + 1 + rightInner2.Length + 1 + 2 + 1;
+            // [ + " DERRTY " + bullet + " v2.1 " + ] + 3*BOX_H + BOX_TR
+            int rightVis = 1 + rightInner1.Length + 1 + rightInner2.Length + 1 + 3 + 1;
 
-            // ╔═[ + " " + ░▒▓ + " " + safeTitle + " " + ]
-            int maxLeftText = OUTER_WIDTH - rightVis - 11;
+            // BOX_TL + 2*BOX_H + "[ " + safeTitle + " ]"
+            int maxLeftText = OUTER_WIDTH - rightVis - 8;
             if (maxLeftText < 8) maxLeftText = 8;
             string safeTitle = TruncatePlain(leftTitle ?? "", maxLeftText);
 
-            int leftVis = 10 + safeTitle.Length;
+            int leftVis = 7 + safeTitle.Length;
             int fill = OUTER_WIDTH - leftVis - rightVis;
             if (fill < 1) fill = 1;
 
             sb.Append(Bg(theme.Canvas));
             sb.Append(LeftMargin());
-            sb.Append(Bg(theme.Panel));
+            sb.Append(Normal());
+            AppendBg(sb, theme.Panel);
 
-            int col = 0;
-            AppendBorderGrad(sb, theme, BOX_TL.ToString() + BOX_H + "[", col);
-            col += 3;
-
-            sb.Append(' ');
-            col += 1;
-
-            if (TrueColorEnabled)
-            {
-                sb.Append(Fg(STEEL_MID));
-                sb.Append(CH_SHADE_L);
-                sb.Append(Fg(theme.AccentB));
-                sb.Append(CH_SHADE_M);
-                sb.Append(Fg(theme.AccentA));
-                sb.Append(CH_SHADE_D);
-            }
-            else
-            {
-                sb.Append("===");
-            }
-            col += 3;
-
-            sb.Append(' ');
-            sb.Append(Fg(TEXT_PRIMARY));
+            AppendFg(sb, FRAME_LIGHT);
+            sb.Append(BOX_TL);
+            sb.Append(BOX_H);
+            sb.Append(BOX_H);
+            sb.Append("[ ");
             sb.Append(Bold());
+            AppendFg(sb, theme.AccentLight);
             sb.Append(safeTitle);
             sb.Append(Normal());
-            sb.Append(' ');
-            col += safeTitle.Length + 2;
-
-            AppendBorderGrad(sb, theme, "]", col);
-            col += 1;
-
-            AppendBorderGradRepeat(sb, theme, BOX_H, fill, col);
-            col += fill;
-
-            AppendBorderGrad(sb, theme, "[", col);
-            col += 1;
-
-            sb.Append(' ');
-            col += 1;
-
-            if (TrueColorEnabled)
-            {
-                sb.Append(Fg(theme.AccentA));
-                sb.Append(CH_RIGHT);
-                sb.Append(Fg(STEEL_HI));
-                sb.Append(CH_LEFT);
-            }
-            else
-            {
-                sb.Append("||");
-            }
-            col += 2;
-
-            sb.Append(Fg(TEXT_PRIMARY));
-            sb.Append(Bold());
+            AppendFg(sb, FRAME_LIGHT);
+            sb.Append(" ]");
+            sb.Append(BOX_H, fill);
+            sb.Append('[');
+            AppendFg(sb, TEXT_PRIMARY);
             sb.Append(rightInner1);
-            sb.Append(Normal());
-            col += rightInner1.Length;
-
-            AppendBorderGrad(sb, theme, CH_BUL.ToString(), col);
-            col += 1;
-
-            sb.Append(Fg(TEXT_PRIMARY));
+            AppendFg(sb, theme.AccentLight);
+            sb.Append(CH_BUL);
             sb.Append(Bold());
+            AppendFg(sb, theme.AccentLight);
             sb.Append(rightInner2);
             sb.Append(Normal());
-            col += rightInner2.Length;
-
-            AppendBorderGrad(sb, theme, "]" + BOX_H + BOX_H + BOX_TR, col);
+            AppendFg(sb, FRAME_LIGHT);
+            sb.Append(']');
+            sb.Append(BOX_H, 3);
+            AppendFg(sb, FRAME_CORNER);
+            sb.Append(BOX_TR);
             sb.Append(CanvasEol());
-        }
-
-        private static void ComputeHudBottomMetrics(
-            string leftNavKey,
-            string leftNavLabel,
-            string rightTagText,
-            string scannerLabel,
-            out string safeLabel,
-            out string safeRight,
-            out string safeScanner,
-            out int leftVis,
-            out int rightVis,
-            out int scannerVis,
-            out int fillLeft,
-            out int fillRight,
-            out int scannerArrowsOffset)
-        {
-            safeLabel = leftNavLabel ?? "";
-            safeRight = rightTagText ?? "";
-            safeScanner = scannerLabel ?? "";
-
-            rightVis = !string.IsNullOrEmpty(safeRight) ? (7 + safeRight.Length) : 1;
-            bool hasScanner = !string.IsNullOrEmpty(safeScanner);
-            scannerVis = hasScanner ? (8 + safeScanner.Length) : 0;
-
-            int reserveCenter = hasScanner ? (scannerVis + 2) : 1;
-
-            if (!string.IsNullOrEmpty(leftNavKey))
-            {
-                int maxLabel = OUTER_WIDTH - rightVis - reserveCenter - (8 + leftNavKey.Length);
-                if (maxLabel < 0) maxLabel = 0;
-                safeLabel = TruncatePlain(safeLabel, maxLabel);
-                leftVis = 8 + leftNavKey.Length + safeLabel.Length;
-            }
-            else if (!string.IsNullOrEmpty(safeLabel))
-            {
-                int maxLabel = OUTER_WIDTH - rightVis - reserveCenter - 6;
-                if (maxLabel < 0) maxLabel = 0;
-                safeLabel = TruncatePlain(safeLabel, maxLabel);
-                leftVis = 6 + safeLabel.Length;
-            }
-            else
-            {
-                leftVis = 1;
-            }
-
-            if (hasScanner)
-            {
-                int totalFill = OUTER_WIDTH - leftVis - scannerVis - rightVis;
-                if (totalFill < 2) totalFill = 2;
-                fillLeft = totalFill / 2;
-                fillRight = totalFill - fillLeft;
-                scannerArrowsOffset = leftVis + fillLeft + 2;
-            }
-            else
-            {
-                int totalFill = OUTER_WIDTH - leftVis - rightVis;
-                if (totalFill < 1) totalFill = 1;
-                fillLeft = totalFill;
-                fillRight = 0;
-                scannerArrowsOffset = -1;
-            }
-        }
-
-        public static int ComputeScannerArrowsCol(HudLayout layout, string leftNavKey, string leftNavLabel, string rightTagText, string scannerLabel)
-        {
-            string safeLabel, safeRight, safeScanner;
-            int leftVis, rightVis, scannerVis, fillLeft, fillRight, offset;
-            ComputeHudBottomMetrics(
-                leftNavKey, leftNavLabel, rightTagText, scannerLabel,
-                out safeLabel, out safeRight, out safeScanner,
-                out leftVis, out rightVis, out scannerVis,
-                out fillLeft, out fillRight, out offset);
-            if (offset < 0) return 0;
-            return layout.PadLeft + 1 + offset;
-        }
-
-        public static void AppendScannerArrows(StringBuilder sb, UiTheme theme, double phase)
-        {
-            int activeIdx = ((int)(phase * 4.5)) % 3;
-            if (activeIdx < 0) activeIdx = 0;
-            char arrowCh = TrueColorEnabled ? CH_TRI : '>';
-
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
-            for (int i = 0; i < 3; i++)
-            {
-                sb.Append(Fg(i == activeIdx ? theme.AccentA : STEEL_DIM));
-                sb.Append(arrowCh);
-            }
-        }
-
-        public static void AppendScannerPatch(StringBuilder sb, UiTheme theme, HudLayout layout, double phase)
-        {
-            if (layout.ScannerCol <= 0) return;
-            MoveCursor(sb, layout.BottomRow, layout.ScannerCol);
-            AppendScannerArrows(sb, theme, phase);
         }
 
         public static void AppendHudBottomCore(
@@ -1111,116 +982,113 @@ namespace DerrtyOptimizer
             string leftNavKey,
             string leftNavLabel,
             string rightTagText,
-            string scannerLabel,
-            double phase,
             bool highlightLeftKey)
         {
-            string safeLabel, safeRight, safeScanner;
-            int leftVis, rightVis, scannerVis, fillLeft, fillRight, scannerArrowsOffset;
-            ComputeHudBottomMetrics(
-                leftNavKey, leftNavLabel, rightTagText, scannerLabel,
-                out safeLabel, out safeRight, out safeScanner,
-                out leftVis, out rightVis, out scannerVis,
-                out fillLeft, out fillRight, out scannerArrowsOffset);
+            string safeLabel = leftNavLabel ?? "";
+            string safeRight = rightTagText ?? "";
 
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
+            // Правый бейдж: "[ " + right + " ]" + 3*BOX_H + BOX_BR => 8 + right.Length (или BOX_BR => 1)
+            int rightVis = !string.IsNullOrEmpty(safeRight) ? (8 + safeRight.Length) : 1;
 
-            int col = 0;
+            int leftVis;
             if (!string.IsNullOrEmpty(leftNavKey))
             {
-                AppendBorderGrad(sb, theme, BOX_BL.ToString() + BOX_H, col);
-                col += 2;
-
-                if (highlightLeftKey)
-                {
-                    sb.Append(Bg(theme.CardActive));
-                    sb.Append(Fg(theme.AccentA));
-                    sb.Append("[ ");
-                    sb.Append(Bold());
-                    sb.Append(Fg(theme.Highlight));
-                    sb.Append(leftNavKey);
-                    sb.Append(Normal());
-                    sb.Append(Fg(theme.AccentA));
-                    sb.Append(" ] ");
-                    sb.Append(Bold());
-                    sb.Append(Fg(TEXT_PRIMARY));
-                    sb.Append(safeLabel);
-                    sb.Append(' ');
-                    sb.Append(Normal());
-                    sb.Append(Bg(theme.Panel));
-                }
-                else
-                {
-                    AppendBorderGrad(sb, theme, "[ ", col);
-                    sb.Append(Bold());
-                    sb.Append(Fg(TEXT_PRIMARY));
-                    sb.Append(leftNavKey);
-                    sb.Append(Normal());
-                    AppendBorderGrad(sb, theme, " ] ", col + 2 + leftNavKey.Length);
-                    sb.Append(Fg(TEXT_SECONDARY));
-                    sb.Append(safeLabel);
-                    sb.Append(' ');
-                }
-                col = leftVis;
+                // BOX_BL + 2*BOX_H + "[ " + key + " ] " + label + " " => 9 + key.Length + label.Length
+                int maxLabel = OUTER_WIDTH - rightVis - 1 - (9 + leftNavKey.Length);
+                if (maxLabel < 0) maxLabel = 0;
+                safeLabel = TruncatePlain(safeLabel, maxLabel);
+                leftVis = 9 + leftNavKey.Length + safeLabel.Length;
             }
             else if (!string.IsNullOrEmpty(safeLabel))
             {
-                AppendBorderGrad(sb, theme, BOX_BL.ToString() + BOX_H + "[ ", col);
-                col += 4;
-                sb.Append(Fg(TEXT_SECONDARY));
-                sb.Append(safeLabel);
-                col += safeLabel.Length;
-                AppendBorderGrad(sb, theme, " ]", col);
-                col += 2;
+                // BOX_BL + 2*BOX_H + "[ " + label + " ]" => 7 + label.Length
+                int maxLabel = OUTER_WIDTH - rightVis - 1 - 7;
+                if (maxLabel < 0) maxLabel = 0;
+                safeLabel = TruncatePlain(safeLabel, maxLabel);
+                leftVis = 7 + safeLabel.Length;
             }
             else
             {
-                AppendBorderGrad(sb, theme, BOX_BL.ToString(), col);
-                col += 1;
+                // BOX_BL => 1
+                leftVis = 1;
             }
 
-            AppendBorderGradRepeat(sb, theme, BOX_H, fillLeft, col);
-            col += fillLeft;
+            int fill = OUTER_WIDTH - leftVis - rightVis;
+            if (fill < 1) fill = 1;
 
-            if (scannerVis > 0)
+            sb.Append(Normal());
+            AppendBg(sb, theme.Panel);
+            AppendFg(sb, FRAME_CORNER);
+            sb.Append(BOX_BL);
+
+            if (!string.IsNullOrEmpty(leftNavKey))
             {
-                AppendBorderGrad(sb, theme, "[ ", col);
-                col += 2;
+                AppendFg(sb, FRAME_DARK);
+                sb.Append(BOX_H);
+                sb.Append(BOX_H);
 
-                AppendScannerArrows(sb, theme, phase);
-                col += 3;
-
-                sb.Append(' ');
-                sb.Append(Fg(STEEL_HI));
-                sb.Append(safeScanner);
-                col += 1 + safeScanner.Length;
-
-                AppendBorderGrad(sb, theme, " ]", col);
-                col += 2;
-
-                AppendBorderGradRepeat(sb, theme, BOX_H, fillRight, col);
-                col += fillRight;
+                if (highlightLeftKey)
+                {
+                    AppendBg(sb, theme.CardActive);
+                    AppendFg(sb, theme.AccentLight);
+                    sb.Append("[ ");
+                    sb.Append(Bold());
+                    AppendFg(sb, theme.Highlight);
+                    sb.Append(leftNavKey);
+                    sb.Append(Normal());
+                    AppendFg(sb, theme.AccentLight);
+                    sb.Append(" ] ");
+                    sb.Append(Bold());
+                    AppendFg(sb, TEXT_PRIMARY);
+                    sb.Append(safeLabel);
+                    sb.Append(' ');
+                    sb.Append(Normal());
+                    AppendBg(sb, theme.Panel);
+                }
+                else
+                {
+                    AppendFg(sb, FRAME_DARK);
+                    sb.Append("[ ");
+                    sb.Append(Bold());
+                    AppendFg(sb, theme.AccentLight);
+                    sb.Append(leftNavKey);
+                    sb.Append(Normal());
+                    AppendFg(sb, FRAME_DARK);
+                    sb.Append(" ] ");
+                    AppendFg(sb, TEXT_SECONDARY);
+                    sb.Append(safeLabel);
+                    sb.Append(' ');
+                }
             }
+            else if (!string.IsNullOrEmpty(safeLabel))
+            {
+                AppendFg(sb, FRAME_DARK);
+                sb.Append(BOX_H);
+                sb.Append(BOX_H);
+                sb.Append("[ ");
+                AppendFg(sb, TEXT_SECONDARY);
+                sb.Append(safeLabel);
+                AppendFg(sb, FRAME_DARK);
+                sb.Append(" ]");
+            }
+
+            AppendFg(sb, FRAME_DARK);
+            sb.Append(BOX_H, fill);
 
             if (!string.IsNullOrEmpty(safeRight))
             {
-                AppendBorderGrad(sb, theme, "[ ", col);
-                col += 2;
-                sb.Append(Fg(TEXT_SECONDARY));
+                sb.Append("[ ");
+                AppendFg(sb, TEXT_SECONDARY);
                 sb.Append(safeRight);
-                col += safeRight.Length;
-                AppendBorderGrad(sb, theme, " ]" + BOX_H + BOX_H + BOX_BR, col);
+                AppendFg(sb, FRAME_DARK);
+                sb.Append(" ]");
+                sb.Append(BOX_H, 3);
+                sb.Append(BOX_BR);
             }
             else
             {
-                AppendBorderGrad(sb, theme, BOX_BR.ToString(), OUTER_WIDTH - 1);
+                sb.Append(BOX_BR);
             }
-        }
-
-        public static void AppendHudBottomCore(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText, bool highlightLeftKey)
-        {
-            AppendHudBottomCore(sb, theme, leftNavKey, leftNavLabel, rightTagText, "", 0.0, highlightLeftKey);
         }
 
         public static void AppendHudBottom(
@@ -1229,40 +1097,33 @@ namespace DerrtyOptimizer
             string leftNavKey,
             string leftNavLabel,
             string rightTagText,
-            string scannerLabel,
-            double phase,
             bool highlightLeftKey)
         {
             sb.Append(Bg(theme.Canvas));
             sb.Append(LeftMargin());
-            AppendHudBottomCore(sb, theme, leftNavKey, leftNavLabel, rightTagText, scannerLabel, phase, highlightLeftKey);
+            AppendHudBottomCore(sb, theme, leftNavKey, leftNavLabel, rightTagText, highlightLeftKey);
             AppendRightShadow(sb, theme);
             sb.Append(CanvasEol());
             AppendBottomShadow(sb, theme);
         }
 
-        public static void AppendHudBottom(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText, bool highlightLeftKey)
-        {
-            AppendHudBottom(sb, theme, leftNavKey, leftNavLabel, rightTagText, "", 0.0, highlightLeftKey);
-        }
-
         public static void AppendHudBottom(StringBuilder sb, UiTheme theme, string leftNavKey, string leftNavLabel, string rightTagText)
         {
-            AppendHudBottom(sb, theme, leftNavKey, leftNavLabel, rightTagText, "", 0.0, false);
+            AppendHudBottom(sb, theme, leftNavKey, leftNavLabel, rightTagText, false);
         }
 
         public static void AppendPanelRowCore(StringBuilder sb, UiTheme theme, string innerContent)
         {
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
-            sb.Append(Fg(theme.AccentA));
+            sb.Append(Normal());
+            AppendBg(sb, theme.Panel);
+            AppendFg(sb, FRAME_LIGHT);
             sb.Append(BOX_V);
-            sb.Append(Bg(theme.Panel));
-            sb.Append(Fg(TEXT_PRIMARY));
+            AppendBg(sb, theme.Panel);
+            AppendFg(sb, TEXT_PRIMARY);
             sb.Append(PadRightAnsi(innerContent, PANEL_INNER));
             sb.Append(Normal());
-            sb.Append(Bg(theme.Panel));
-            sb.Append(Fg(theme.AccentB));
+            AppendBg(sb, theme.Panel);
+            AppendFg(sb, FRAME_DARK);
             sb.Append(BOX_V);
         }
 
@@ -1280,220 +1141,82 @@ namespace DerrtyOptimizer
             AppendPanelRow(sb, theme, "");
         }
 
-        public static void AppendLogoRowInner(StringBuilder sb, UiTheme theme, int y, double phase)
+        public static void Render3DLogoRow(StringBuilder sb, UiTheme theme, int y, double phase)
         {
-            string line = LOGO_LINES[y];
-            double shinePos = ((phase * 18.0) % 105.0) - 18.0;
+            double shinePos = ((phase * 15.0) % 115.0) - 20.0;
             bool hasLast = false;
             Rgb lastCol = new Rgb(0, 0, 0);
 
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
+            sb.Append(Normal());
+            AppendBg(sb, theme.Panel);
 
-            for (int x = 0; x < line.Length; x++)
+            if (!TrueColorEnabled)
             {
-                char ch = line[x];
-                if (ch == ' ')
+                for (int x = 0; x < LOGO_3D_COLS; x++)
+                {
+                    if (Logo3DLayer[y, x] == 2)
+                    {
+                        sb.Append(Logo3DChar[y, x]);
+                    }
+                    else
+                    {
+                        sb.Append(' ');
+                    }
+                }
+                return;
+            }
+
+            Rgb extrudeCol = LerpRgb(theme.ExtrudeDark, theme.Panel, y * 0.06);
+            double yRatio = (y / 4.0) * 0.45;
+            double yGrad = y * 0.28 - phase * 0.9;
+            double yShine = y * 2.0;
+
+            for (int x = 0; x < LOGO_3D_COLS; x++)
+            {
+                int l = Logo3DLayer[y, x];
+                if (l == 0)
                 {
                     sb.Append(' ');
                     continue;
                 }
-                if (TrueColorEnabled)
+
+                Rgb color;
+                if (l == 1)
                 {
-                    double wave = 0.5 + 0.5 * Math.Sin(x * 0.14 - phase * 1.15);
-                    Rgb color;
-                    if (y == 0)
-                    {
-                        color = LerpRgb(CHROME_MID, CHROME_TOP, 0.55 + 0.45 * wave);
-                    }
-                    else if (y == 1)
-                    {
-                        color = LerpRgb(HORIZON_DARK, CHROME_MID, 0.45 + 0.45 * wave);
-                    }
-                    else if (y == 2)
-                    {
-                        Rgb tint = LerpRgb(HORIZON_DARK, theme.AccentB, 0.18 * wave);
-                        color = LerpRgb(tint, CHROME_MID, 0.12 * (1.0 - wave));
-                    }
-                    else if (y == 3)
-                    {
-                        color = LerpRgb(theme.AccentA, theme.AccentB, wave);
-                    }
-                    else
-                    {
-                        color = LerpRgb(LerpRgb(theme.AccentB, theme.AccentA, wave * 0.5), theme.Panel, 0.28);
-                    }
-
-                    double dist = Math.Abs((x - y * 2.2) - shinePos);
-                    if (dist < 4.5)
-                    {
-                        double glow = 1.0 - (dist / 4.5);
-                        glow = glow * glow * 0.85;
-                        color = LerpRgb(color, PURE_WHITE, glow);
-                    }
-
-                    if (!hasLast || color.R != lastCol.R || color.G != lastCol.G || color.B != lastCol.B)
-                    {
-                        sb.Append(Fg(color));
-                        lastCol = color;
-                        hasLast = true;
-                    }
-                }
-                sb.Append(ch);
-            }
-        }
-
-        private static void AppendLogoLeftFlank(StringBuilder sb, UiTheme theme, int y)
-        {
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
-            if (y == 0)
-            {
-                sb.Append("  ");
-                sb.Append(Fg(theme.AccentA));
-                sb.Append('+');
-                sb.Append("  ");
-                sb.Append(Fg(STEEL_DIM));
-                sb.Append("::");
-                sb.Append("   ");
-            }
-            else if (y == 1)
-            {
-                sb.Append("  ");
-                sb.Append(Fg(STEEL_DIM));
-                sb.Append(TH_V);
-                sb.Append(' ');
-                sb.Append(Fg(STEEL_HI));
-                sb.Append("X64");
-                sb.Append("   ");
-            }
-            else if (y == 2)
-            {
-                sb.Append("  ");
-                sb.Append(Fg(theme.AccentB));
-                sb.Append(CH_CROSS);
-                sb.Append(' ');
-                sb.Append(Fg(STEEL_HI));
-                sb.Append("SYS");
-                sb.Append("   ");
-            }
-            else if (y == 3)
-            {
-                sb.Append("  ");
-                sb.Append(Fg(STEEL_DIM));
-                sb.Append(TH_V);
-                sb.Append(' ');
-                sb.Append(Fg(STEEL_HI));
-                sb.Append("2K6");
-                sb.Append("   ");
-            }
-            else
-            {
-                sb.Append("  ");
-                sb.Append(Fg(theme.AccentB));
-                sb.Append('+');
-                sb.Append("  ");
-                sb.Append(Fg(STEEL_DIM));
-                sb.Append("::");
-                sb.Append("   ");
-            }
-        }
-
-        public static void AppendEqBars(StringBuilder sb, UiTheme theme, double phase, int ramPct)
-        {
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
-            if (!TrueColorEnabled)
-            {
-                sb.Append("=====");
-                return;
-            }
-
-            int safeRam = (ramPct < 0) ? 0 : (ramPct > 100 ? 100 : ramPct);
-            double energy = 0.35 + (safeRam / 100.0) * 0.45;
-            for (int i = 0; i < 5; i++)
-            {
-                double v = 0.5 + 0.5 * Math.Sin(phase * (2.2 + i * 0.47) + i * 1.35);
-                double level = v * energy + 0.12;
-                if (level > 1.0) level = 1.0;
-                if (level < 0.0) level = 0.0;
-                int idx = (int)(level * (EQ_CHARS.Length - 1));
-                if (idx < 0) idx = 0;
-                if (idx >= EQ_CHARS.Length) idx = EQ_CHARS.Length - 1;
-                sb.Append(Fg(LerpRgb(theme.AccentB, theme.AccentA, level)));
-                sb.Append(EQ_CHARS[idx]);
-            }
-        }
-
-        private static void AppendLogoRightFlank(StringBuilder sb, UiTheme theme, int y, double phase, int ramPct)
-        {
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
-            if (y == 0)
-            {
-                sb.Append("   ");
-                sb.Append(Fg(STEEL_DIM));
-                sb.Append("::");
-                sb.Append("  ");
-                sb.Append(Fg(theme.AccentB));
-                sb.Append('+');
-                sb.Append("  ");
-            }
-            else if (y == 1)
-            {
-                sb.Append("   ");
-                if (TrueColorEnabled)
-                {
-                    sb.Append(Fg(STEEL_HI));
-                    sb.Append("\u2590\u258C\u2588\u258C\u2502");
+                    color = extrudeCol;
                 }
                 else
                 {
-                    sb.Append("|||||");
+                    double grad = 0.5 + 0.5 * Math.Sin(x * 0.08 + yGrad);
+                    double mix = grad * 0.55 + yRatio;
+                    color = LerpRgb(theme.AccentLight, theme.AccentDeep, mix);
+
+                    double dist = Math.Abs((x - yShine) - shinePos);
+                    if (dist < 5.5)
+                    {
+                        double glow = 1.0 - (dist / 5.5);
+                        glow = glow * glow * 0.65;
+                        color = LerpRgb(color, SHINE_WHITE, glow);
+                    }
                 }
-                sb.Append("  ");
-            }
-            else if (y == 2)
-            {
-                string chTag = string.IsNullOrEmpty(theme.ChannelTag) ? "CH.00" : theme.ChannelTag;
-                if (chTag.Length > 5) chTag = chTag.Substring(0, 5);
-                else if (chTag.Length < 5) chTag = chTag.PadRight(5);
-                sb.Append("   ");
-                sb.Append(Fg(TEXT_SECONDARY));
-                sb.Append(chTag);
-                sb.Append("  ");
-            }
-            else if (y == 3)
-            {
-                sb.Append("   ");
-                AppendEqBars(sb, theme, phase, ramPct);
-                sb.Append("  ");
-            }
-            else
-            {
-                sb.Append("   ");
-                sb.Append(Fg(STEEL_DIM));
-                sb.Append("::");
-                sb.Append("  ");
-                sb.Append(Fg(theme.AccentA));
-                sb.Append('+');
-                sb.Append("  ");
+
+                if (!hasLast || color.R != lastCol.R || color.G != lastCol.G || color.B != lastCol.B)
+                {
+                    AppendFg(sb, color);
+                    lastCol = color;
+                    hasLast = true;
+                }
+                sb.Append(Logo3DChar[y, x]);
             }
         }
 
-        public static void AppendLogoPatch(StringBuilder sb, UiTheme theme, HudLayout layout, double phase)
+        public static void Render3DLogo(StringBuilder sb, UiTheme theme, HudLayout layout, double phase)
         {
-            for (int y = 0; y < LOGO_LINES.Length; y++)
+            for (int y = 0; y < LOGO_3D_ROWS; y++)
             {
                 MoveCursor(sb, layout.LogoRow + y, layout.LogoCol);
-                AppendLogoRowInner(sb, theme, y, phase);
+                Render3DLogoRow(sb, theme, y, phase);
             }
-        }
-
-        public static void AppendEqPatch(StringBuilder sb, UiTheme theme, HudLayout layout, double phase, int ramPct)
-        {
-            MoveCursor(sb, layout.EqRow, layout.EqCol);
-            AppendEqBars(sb, theme, phase, ramPct);
         }
 
         public static void AppendSysLiveZone(StringBuilder sb, UiTheme theme, int ramPct, string timeStr, double phase)
@@ -1519,45 +1242,45 @@ namespace DerrtyOptimizer
             string safeTime = (!string.IsNullOrEmpty(timeStr) && timeStr.Length == 8) ? timeStr : "--:--:--";
 
             double pulse = 0.5 + 0.5 * Math.Sin(phase * 1.4);
-            Rgb dotColor = LerpRgb(STEEL_DIM, theme.AccentA, pulse);
+            Rgb dotColor = LerpRgb(FRAME_DARK, theme.AccentLight, pulse);
             bool isHighRam = (ramPct >= 80);
-            Rgb barFillCol = isHighRam ? RAM_CRIT_HI : theme.AccentA;
+            Rgb barFillCol = isHighRam ? RAM_CRIT_HI : theme.AccentLight;
             Rgb pctCol = isHighRam ? RAM_CRIT_HI : TEXT_PRIMARY;
             char barFillCh = TrueColorEnabled ? CH_FULL : '#';
             char barEmptyCh = TrueColorEnabled ? CH_SHADE_L : '-';
 
             // Фиксированная ширина ровно 35 символов:
-            // "● LIVE  RAM [██░░░░]  24%  23:17:08"
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
-            sb.Append(Fg(dotColor));
+            // [dot] LIVE  RAM [6-bar] {0,3}%  HH:mm:ss
+            sb.Append(Normal());
+            AppendBg(sb, theme.Panel);
+            AppendFg(sb, dotColor);
             sb.Append(CH_DOT);
             sb.Append(' ');
             sb.Append(Bold());
-            sb.Append(Fg(theme.AccentA));
+            AppendFg(sb, theme.AccentLight);
             sb.Append("LIVE");
             sb.Append(Normal());
             sb.Append("  ");
-            sb.Append(Fg(TEXT_DIM));
+            AppendFg(sb, TEXT_DIM);
             sb.Append("RAM ");
-            sb.Append(Fg(STEEL_DIM));
+            AppendFg(sb, TEXT_DIM);
             sb.Append('[');
             if (filledBars > 0)
             {
-                sb.Append(Fg(barFillCol));
+                AppendFg(sb, barFillCol);
                 sb.Append(barFillCh, filledBars);
             }
             if (filledBars < 6)
             {
-                sb.Append(Fg(STEEL_MID));
+                AppendFg(sb, FRAME_DARK);
                 sb.Append(barEmptyCh, 6 - filledBars);
             }
-            sb.Append(Fg(STEEL_DIM));
+            AppendFg(sb, TEXT_DIM);
             sb.Append("] ");
-            sb.Append(Fg(pctCol));
+            AppendFg(sb, pctCol);
             sb.Append(ramStr);
             sb.Append("  ");
-            sb.Append(Fg(TEXT_SECONDARY));
+            AppendFg(sb, TEXT_SECONDARY);
             sb.Append(safeTime);
         }
 
@@ -1570,12 +1293,12 @@ namespace DerrtyOptimizer
         public static void AppendSysDotPatch(StringBuilder sb, UiTheme theme, HudLayout layout, double phase)
         {
             double pulse = 0.5 + 0.5 * Math.Sin(phase * 1.4);
-            Rgb dotColor = LerpRgb(STEEL_DIM, theme.AccentA, pulse);
+            Rgb dotColor = LerpRgb(FRAME_DARK, theme.AccentLight, pulse);
 
             MoveCursor(sb, layout.SysRow, layout.SysLiveCol);
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
-            sb.Append(Fg(dotColor));
+            sb.Append(Normal());
+            AppendBg(sb, theme.Panel);
+            AppendFg(sb, dotColor);
             sb.Append(CH_DOT);
         }
 
@@ -1584,20 +1307,28 @@ namespace DerrtyOptimizer
             // Ровно 1 пустая строка над логотипом
             AppendPanelEmpty(sb, theme);
 
-            // 5 строк логотипа: левый фланг (10) + логотип (62) + правый фланг (10) = 82
-            for (int y = 0; y < LOGO_LINES.Length; y++)
+            // 6 строк 3D-логотипа: 9 (Panel) + 63 (3D-логотип) + 10 (Panel) = 82
+            for (int y = 0; y < LOGO_3D_ROWS; y++)
             {
-                StringBuilder rowSb = new StringBuilder(1024);
-                rowSb.Append(Bg(theme.Panel));
-                AppendLogoLeftFlank(rowSb, theme, y);
-                AppendLogoRowInner(rowSb, theme, y, phase);
-                AppendLogoRightFlank(rowSb, theme, y, phase, ramPct);
-                AppendPanelRow(sb, theme, rowSb.ToString());
+                sb.Append(Bg(theme.Canvas));
+                sb.Append(LeftMargin());
+                sb.Append(Normal());
+                AppendBg(sb, theme.Panel);
+                AppendFg(sb, FRAME_LIGHT);
+                sb.Append(BOX_V);
+                AppendBg(sb, theme.Panel);
+                sb.Append(' ', LOGO_PAD_LEFT);
+                Render3DLogoRow(sb, theme, y, phase);
+                sb.Append(Normal());
+                AppendBg(sb, theme.Panel);
+                sb.Append(' ', LOGO_PAD_RIGHT);
+                AppendFg(sb, FRAME_DARK);
+                sb.Append(BOX_V);
+                AppendRightShadow(sb, theme);
+                sb.Append(CanvasEol());
             }
 
-            // Ровно 1 пустая строка под логотипом
-            AppendPanelEmpty(sb, theme);
-
+            // 6-я строка 3D-логотипа (полублоки U+2580) сама служит нижним отступом перед [ SYS ]
             // Разделитель железа + живая телеметрия LIVE (ровно 84 символа)
             AppendSysDivider(sb, theme, hwLine, ramPct, timeStr, phase);
 
@@ -1612,48 +1343,47 @@ namespace DerrtyOptimizer
 
         public static void AppendSysDivider(StringBuilder sb, UiTheme theme, string hwLine, int ramPct, string timeStr, double phase)
         {
-            // ╟─[ SYS ]─ (11) + hw (<=32) + " " (1) + fill (>=1) + " " (1) + LIVE_SLOT (35) + " ─╢" (3) = 84
+            // BOX_SL + TH_H + "[ SYS ]" + TH_H + " " (11) + hw (<=32) + " " (1) + fill (>=1) + " " (1) + LIVE_SLOT (35) + " " + TH_H + BOX_SR (3) = 84
             const int leftBudget = OUTER_WIDTH - SYS_LIVE_SLOT_WIDTH - 4; // 45
             const int maxHw = leftBudget - 13; // 32
             string hw = TruncatePlain(string.IsNullOrEmpty(hwLine) ? "Система Windows" : hwLine, maxHw);
             int fill = leftBudget - (11 + hw.Length + 1);
             if (fill < 1) fill = 1;
 
-            Rgb bracketCol = CardBracketColor(theme);
-
             sb.Append(Bg(theme.Canvas));
             sb.Append(LeftMargin());
-            sb.Append(Bg(theme.Panel));
-            sb.Append(Fg(theme.AccentA));
+            sb.Append(Normal());
+            AppendBg(sb, theme.Panel);
+            AppendFg(sb, FRAME_LIGHT);
             sb.Append(BOX_SL);
-            sb.Append(Fg(STEEL_MID));
+            AppendFg(sb, FRAME_DARK);
             sb.Append(TH_H);
-            sb.Append(Fg(bracketCol));
+            AppendFg(sb, FRAME_LIGHT);
             sb.Append('[');
             sb.Append(Bold());
-            sb.Append(Fg(TEXT_PRIMARY));
+            AppendFg(sb, theme.AccentLight);
             sb.Append(" SYS ");
             sb.Append(Normal());
-            sb.Append(Fg(bracketCol));
+            AppendFg(sb, FRAME_LIGHT);
             sb.Append(']');
-            sb.Append(Fg(STEEL_MID));
+            AppendFg(sb, FRAME_DARK);
             sb.Append(TH_H);
             sb.Append(' ');
-            sb.Append(Fg(TEXT_SECONDARY));
+            AppendFg(sb, TEXT_SECONDARY);
             sb.Append(hw);
             sb.Append(' ');
-            sb.Append(Fg(STEEL_MID));
+            AppendFg(sb, FRAME_DARK);
             sb.Append(TH_H, fill);
             sb.Append(' ');
 
             AppendSysLiveZone(sb, theme, ramPct, timeStr, phase);
 
-            sb.Append(NORM_SEQ);
-            sb.Append(Bg(theme.Panel));
+            sb.Append(Normal());
+            AppendBg(sb, theme.Panel);
             sb.Append(' ');
-            sb.Append(Fg(STEEL_MID));
+            AppendFg(sb, FRAME_DARK);
             sb.Append(TH_H);
-            sb.Append(Fg(theme.AccentB));
+            AppendFg(sb, FRAME_DARK);
             sb.Append(BOX_SR);
             AppendRightShadow(sb, theme);
             sb.Append(CanvasEol());
@@ -1666,9 +1396,8 @@ namespace DerrtyOptimizer
 
         public static string BuildWideCardTopInner(UiTheme theme, string titlePrefix, string titleText, string rightTag, bool active)
         {
-            Rgb borderCol = active ? theme.AccentA : STEEL_BEVEL_TOP;
+            Rgb borderCol = active ? theme.AccentLight : CARD_BEVEL_LIGHT;
             Rgb bgCol = active ? theme.CardActive : theme.Card;
-            Rgb bracketCol = CardBracketColor(theme);
             char tl = active ? BOX_TL : TH_TL;
             char h  = active ? BOX_H  : TH_H;
             char tr = active ? BOX_TR : TH_TR;
@@ -1676,27 +1405,26 @@ namespace DerrtyOptimizer
             string head;
             if (!string.IsNullOrEmpty(titlePrefix))
             {
-                Rgb keyCol = active ? theme.Highlight : theme.AccentA;
+                Rgb keyCol = active ? theme.Highlight : theme.AccentLight;
                 head =
                     Fg(borderCol) + tl + h + h +
-                    Fg(bracketCol) + "[ " + Bold() + Fg(keyCol) + titlePrefix + Normal() + Fg(bracketCol) + " ] " +
+                    "[ " + Bold() + Fg(keyCol) + titlePrefix + Normal() + Fg(borderCol) + " ] " +
                     Bold() + Fg(TEXT_PRIMARY) + titleText + Normal() + " ";
             }
             else
             {
                 head =
                     Fg(borderCol) + tl + h + h +
-                    Fg(bracketCol) + "[" + Bold() + Fg(TEXT_PRIMARY) + " " + titleText + " " + Normal() + Fg(bracketCol) + "]";
+                    "[" + Bold() + Fg(theme.AccentLight) + " " + titleText + " " + Normal() + Fg(borderCol) + "]";
             }
 
             string tail;
             if (!string.IsNullOrEmpty(rightTag))
             {
                 tail =
-                    Fg(bracketCol) + "[" +
+                    Fg(borderCol) + "[" +
                     Fg(TEXT_SECONDARY) + " " + rightTag + " " +
-                    Fg(bracketCol) + "]" +
-                    Fg(borderCol) + h + h + tr;
+                    Fg(borderCol) + "]" + h + h + tr;
             }
             else
             {
@@ -1706,6 +1434,7 @@ namespace DerrtyOptimizer
             int fill = CARD_WIDE - VisibleLength(head) - VisibleLength(tail);
             if (fill < 1) fill = 1;
 
+            // 1-я строка карточки (без CardShadow справа): 2 (Panel) + 78 (Card) + 2 (Panel) = 82
             return
                 "  " +
                 Bg(bgCol) + head +
@@ -1730,17 +1459,20 @@ namespace DerrtyOptimizer
 
         public static string BuildWideCardRowInner(UiTheme theme, string content, bool activeCard, bool activeRowBg)
         {
-            Rgb borderCol = activeCard ? theme.AccentA : theme.BorderMuted;
+            Rgb leftBorderCol = activeCard ? theme.AccentLight : CARD_BEVEL_LIGHT;
+            Rgb rightBorderCol = activeCard ? theme.AccentDeep : CARD_BEVEL_DARK;
             Rgb borderBg = activeCard ? theme.CardActive : theme.Card;
             Rgb bodyBg = (activeCard || activeRowBg) ? theme.CardActive : theme.Card;
             char vBar = activeCard ? BOX_V : TH_V;
 
+            // 2 (Panel) + 78 (Card) + 1 (CardShadow) + 1 (Panel) = 82
             return
                 "  " +
-                Bg(borderBg) + Fg(borderCol) + vBar +
+                Bg(borderBg) + Fg(leftBorderCol) + vBar +
                 Bg(bodyBg) + Fg(TEXT_PRIMARY) + PadRightAnsi(content, CARD_WIDE - 2) +
-                Normal() + Bg(borderBg) + Fg(borderCol) + vBar +
-                Bg(theme.Panel) + "  ";
+                Normal() + Bg(borderBg) + Fg(rightBorderCol) + vBar +
+                Bg(theme.CardShadow) + " " +
+                Bg(theme.Panel) + " ";
         }
 
         public static void AppendWideCardRow(StringBuilder sb, UiTheme theme, string content, bool activeCard, bool activeRowBg)
@@ -1755,16 +1487,27 @@ namespace DerrtyOptimizer
 
         public static string BuildWideCardBottomInner(UiTheme theme, bool activeCard)
         {
-            Rgb borderCol = activeCard ? theme.AccentA : theme.BorderMuted;
+            Rgb borderCol = activeCard ? theme.AccentDeep : CARD_BEVEL_DARK;
             Rgb bgCol = activeCard ? theme.CardActive : theme.Card;
             char bl = activeCard ? BOX_BL : TH_BL;
             char h  = activeCard ? BOX_H  : TH_H;
             char br = activeCard ? BOX_BR : TH_BR;
 
+            // 2 (Panel) + 78 (Card) + 1 (CardShadow) + 1 (Panel) = 82
             return
                 "  " +
                 Bg(bgCol) + Fg(borderCol) + bl + new string(h, CARD_WIDE - 2) + br +
-                Bg(theme.Panel) + "  ";
+                Bg(theme.CardShadow) + " " +
+                Bg(theme.Panel) + " ";
+        }
+
+        public static string BuildWideCardShadowInner(UiTheme theme)
+        {
+            // Нижняя тень карточки (сдвинута на +1 вправо): 3 (Panel) + 78 (CardShadow) + 1 (Panel) = 82
+            return
+                "   " +
+                Bg(theme.CardShadow) + new string(' ', CARD_WIDE) +
+                Bg(theme.Panel) + " ";
         }
 
         public static void AppendWideCardBottom(StringBuilder sb, UiTheme theme, bool activeCard)
@@ -1777,28 +1520,32 @@ namespace DerrtyOptimizer
             AppendWideCardBottom(sb, theme, false);
         }
 
+        public static void AppendWideCardShadow(StringBuilder sb, UiTheme theme)
+        {
+            AppendPanelRow(sb, theme, BuildWideCardShadowInner(theme));
+        }
+
         private static string BuildHalfCardTop(UiTheme theme, string numKey, string label, bool active, string badge)
         {
-            Rgb borderCol = active ? theme.AccentA : STEEL_BEVEL_TOP;
+            Rgb borderCol = active ? theme.AccentLight : CARD_BEVEL_LIGHT;
             Rgb bgCol = active ? theme.CardActive : theme.Card;
-            Rgb bracketCol = CardBracketColor(theme);
-            Rgb keyCol = active ? theme.Highlight : theme.AccentA;
+            Rgb keyCol = active ? theme.Highlight : theme.AccentLight;
             char tl = active ? BOX_TL : TH_TL;
             char h  = active ? BOX_H  : TH_H;
             char tr = active ? BOX_TR : TH_TR;
 
             string leftPart =
                 Fg(borderCol) + tl + h + h +
-                Fg(bracketCol) + "[ " + Bold() + Fg(keyCol) + numKey + Normal() + Fg(bracketCol) + " ] " +
+                "[ " + Bold() + Fg(keyCol) + numKey + Normal() + Fg(borderCol) + " ] " +
                 Bold() + Fg(TEXT_PRIMARY) + label + Normal() + " ";
 
             string rightPart;
             if (!string.IsNullOrEmpty(badge))
             {
-                Rgb badgeTextCol = active ? theme.Highlight : theme.AccentA;
+                Rgb badgeTextCol = active ? theme.Highlight : theme.AccentLight;
                 rightPart =
-                    Fg(bracketCol) + "[ " + Bold() + Fg(badgeTextCol) + badge + Normal() + Fg(bracketCol) + " ]" +
-                    Fg(borderCol) + h + h + tr;
+                    Fg(borderCol) + "[ " + Bold() + Fg(badgeTextCol) + badge + Normal() + Fg(borderCol) + " ]" +
+                    h + h + tr;
             }
             else
             {
@@ -1814,14 +1561,15 @@ namespace DerrtyOptimizer
         private static string BuildHalfCardRow(UiTheme theme, string text, Rgb textColor, bool bold, bool active)
         {
             Rgb bgCol = active ? theme.CardActive : theme.Card;
-            Rgb borderCol = active ? theme.AccentA : theme.BorderMuted;
+            Rgb leftBorderCol = active ? theme.AccentLight : CARD_BEVEL_LIGHT;
+            Rgb rightBorderCol = active ? theme.AccentDeep : CARD_BEVEL_DARK;
             char vBar = active ? BOX_V : TH_V;
             string safeText = TruncatePlain(text ?? "", CARD_HALF - 5);
 
             string lead;
             if (active && safeText.Length > 0)
             {
-                lead = " " + Fg(theme.Highlight) + (TrueColorEnabled ? CH_TRI : '>') + " ";
+                lead = " " + Fg(theme.AccentLight) + (TrueColorEnabled ? CH_TRI : '>') + " ";
             }
             else
             {
@@ -1829,16 +1577,17 @@ namespace DerrtyOptimizer
             }
 
             string body = lead + (bold ? Bold() : Normal()) + Fg(textColor) + PadRightAnsi(safeText, CARD_HALF - 5);
-            return Bg(bgCol) + Fg(borderCol) + vBar + Bg(bgCol) + body + Normal() + Bg(bgCol) + Fg(borderCol) + vBar;
+            return Bg(bgCol) + Fg(leftBorderCol) + vBar + Bg(bgCol) + body + Normal() + Bg(bgCol) + Fg(rightBorderCol) + vBar;
         }
 
         private static string BuildHalfCardBottom(UiTheme theme, bool active)
         {
-            if (active)
-            {
-                return Bg(theme.CardActive) + Fg(theme.AccentA) + BOX_BL + new string(BOX_H, CARD_HALF - 2) + BOX_BR;
-            }
-            return Bg(theme.Card) + Fg(theme.BorderMuted) + TH_BL + new string(TH_H, CARD_HALF - 2) + TH_BR;
+            Rgb borderCol = active ? theme.AccentDeep : CARD_BEVEL_DARK;
+            Rgb bgCol = active ? theme.CardActive : theme.Card;
+            char bl = active ? BOX_BL : TH_BL;
+            char h  = active ? BOX_H  : TH_H;
+            char br = active ? BOX_BR : TH_BR;
+            return Bg(bgCol) + Fg(borderCol) + bl + new string(h, CARD_HALF - 2) + br;
         }
 
         public static string[] BuildHalfCardPairRows(
@@ -1846,33 +1595,45 @@ namespace DerrtyOptimizer
             string leftKey, string leftLabel, string leftBadge, bool leftActive, string leftLine1, string leftLine2,
             string rightKey, string rightLabel, string rightBadge, bool rightActive, string rightLine1, string rightLine2)
         {
-            // Геометрия: 2 + 37 + 4 + 37 + 2 = 82
-            string gap = Bg(theme.Panel) + "    ";
+            // Геометрия строк 2..6: 2 (Panel) + 37 (Card1) + 1 (CardShadow) + 2 (Panel) + 37 (Card2) + 1 (CardShadow) + 2 (Panel) = 82
+            string topGap = Bg(theme.Panel) + "   ";
+            string topEnd = Bg(theme.Panel) + "   ";
+            string shGap  = Bg(theme.CardShadow) + " " + Bg(theme.Panel) + "  ";
+            string shEnd  = Bg(theme.CardShadow) + " " + Bg(theme.Panel) + "  ";
+            string bottomShadowRow =
+                "   " +
+                Bg(theme.CardShadow) + new string(' ', CARD_HALF) +
+                Bg(theme.Panel) + "   " +
+                Bg(theme.CardShadow) + new string(' ', CARD_HALF) +
+                Bg(theme.Panel) + "  ";
+
             return new string[]
             {
                 "  " + BuildHalfCardTop(theme, leftKey, leftLabel, leftActive, leftBadge) +
-                gap + BuildHalfCardTop(theme, rightKey, rightLabel, rightActive, rightBadge) +
-                Bg(theme.Panel) + "  ",
+                topGap + BuildHalfCardTop(theme, rightKey, rightLabel, rightActive, rightBadge) +
+                topEnd,
 
                 "  " + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, leftActive) +
-                gap + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, rightActive) +
-                Bg(theme.Panel) + "  ",
+                shGap + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, rightActive) +
+                shEnd,
 
                 "  " + BuildHalfCardRow(theme, leftLine1, TEXT_PRIMARY, leftActive, leftActive) +
-                gap + BuildHalfCardRow(theme, rightLine1, TEXT_PRIMARY, rightActive, rightActive) +
-                Bg(theme.Panel) + "  ",
+                shGap + BuildHalfCardRow(theme, rightLine1, TEXT_PRIMARY, rightActive, rightActive) +
+                shEnd,
 
                 "  " + BuildHalfCardRow(theme, leftLine2, TEXT_SECONDARY, false, leftActive) +
-                gap + BuildHalfCardRow(theme, rightLine2, TEXT_SECONDARY, false, rightActive) +
-                Bg(theme.Panel) + "  ",
+                shGap + BuildHalfCardRow(theme, rightLine2, TEXT_SECONDARY, false, rightActive) +
+                shEnd,
 
                 "  " + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, leftActive) +
-                gap + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, rightActive) +
-                Bg(theme.Panel) + "  ",
+                shGap + BuildHalfCardRow(theme, "", TEXT_PRIMARY, false, rightActive) +
+                shEnd,
 
                 "  " + BuildHalfCardBottom(theme, leftActive) +
-                gap + BuildHalfCardBottom(theme, rightActive) +
-                Bg(theme.Panel) + "  "
+                shGap + BuildHalfCardBottom(theme, rightActive) +
+                shEnd,
+
+                bottomShadowRow
             };
         }
 
@@ -1896,7 +1657,7 @@ namespace DerrtyOptimizer
             StringBuilder sb = new StringBuilder(1024);
             BeginFrame(sb, 3, false);
             AppendHudTop(sb, CurrentTheme, CurrentTheme.HudTitle);
-            string inner = "  " + Fg(CurrentTheme.AccentA) + CH_SQ + " " +
+            string inner = "  " + Fg(CurrentTheme.AccentLight) + CH_SQ + " " +
                 Bold() + Fg(TEXT_PRIMARY) + TruncatePlain(screenTitle ?? "", PANEL_INNER - 5) + Normal();
             AppendPanelRow(sb, CurrentTheme, inner);
             AppendHudBottom(sb, CurrentTheme, "", "", CurrentTheme.Name);
@@ -1946,17 +1707,15 @@ namespace DerrtyOptimizer
         public static void DrawStandaloneCard(StringBuilder sb, string title, List<string> rows, Rgb accentRgb)
         {
             UiTheme theme = CurrentTheme;
-            Rgb bracketCol = LerpRgb(STEEL_HI, accentRgb, 0.5);
-            string topLeft = Fg(STEEL_BEVEL_TOP) + TH_TL + TH_H + TH_H +
-                Fg(bracketCol) + "[" +
+            string topLeft = Fg(CARD_BEVEL_LIGHT) + TH_TL + TH_H + TH_H + "[" +
                 Fg(accentRgb) + Bold() + " " + CH_SQ + " " + title + " " + Normal() +
-                Fg(bracketCol) + "]";
+                Fg(CARD_BEVEL_LIGHT) + "]";
             int fill = OUTER_WIDTH - VisibleLength(topLeft) - 1;
             if (fill < 1) fill = 1;
 
             sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
             sb.Append(topLeft);
-            sb.Append(Fg(STEEL_BEVEL_TOP));
+            sb.Append(Fg(CARD_BEVEL_LIGHT));
             sb.Append(TH_H, fill);
             sb.Append(TH_TR);
             sb.Append(CanvasEol());
@@ -1965,16 +1724,16 @@ namespace DerrtyOptimizer
             for (int i = 0; i < count; i++)
             {
                 sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
-                sb.Append(Fg(theme.BorderMuted) + TH_V);
+                sb.Append(Fg(CARD_BEVEL_LIGHT) + TH_V);
                 sb.Append(Bg(theme.Card) + Fg(TEXT_PRIMARY));
                 sb.Append(PadRightAnsi(rows[i] ?? "", PANEL_INNER));
-                sb.Append(Normal() + Bg(theme.Card) + Fg(theme.BorderMuted) + TH_V);
+                sb.Append(Normal() + Bg(theme.Card) + Fg(CARD_BEVEL_DARK) + TH_V);
                 AppendRightShadow(sb, theme);
                 sb.Append(CanvasEol());
             }
 
             sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
-            sb.Append(Fg(theme.BorderMuted) + TH_BL + new string(TH_H, PANEL_INNER) + TH_BR);
+            sb.Append(Fg(CARD_BEVEL_DARK) + TH_BL + new string(TH_H, PANEL_INNER) + TH_BR);
             AppendRightShadow(sb, theme);
             sb.Append(CanvasEol());
             AppendBottomShadow(sb, theme);
@@ -2022,7 +1781,7 @@ namespace DerrtyOptimizer
                     UiCore.Bg(UiCore.BG_CANVAS) +
                     pad +
                     UiCore.Fg(UiCore.TEXT_PRIMARY) + "  [" +
-                    UiCore.Fg(UiCore.CurrentTheme.AccentA) + new string(CH_BLOCK, filled) +
+                    UiCore.Fg(UiCore.CurrentTheme.AccentLight) + new string(CH_BLOCK, filled) +
                     UiCore.Fg(UiCore.BORDER_MUTED) + new string(CH_TRACK, barWidth - filled) +
                     UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("] {0,3}%  ", pct) +
                     UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(label, 42) +
@@ -2060,7 +1819,7 @@ namespace DerrtyOptimizer
                 string tag = item.Tag ?? "";
                 Rgb tagRgb = UiCore.ResolveSemanticColor(item.TagColor, Accent);
 
-                int prefixLen = 4 + tag.Length + 2; // "  » TAG: "
+                int prefixLen = 4 + tag.Length + 2; // "  \u00BB TAG: "
                 int firstMax = UiCore.PANEL_INNER - prefixLen - 2;
                 int nextMax = UiCore.PANEL_INNER - 4 - 2;
 
@@ -2085,7 +1844,7 @@ namespace DerrtyOptimizer
 
             StringBuilder sb = new StringBuilder(2048);
             sb.Append(UiCore.CanvasEol());
-            UiCore.DrawStandaloneCard(sb, title, rows, theme.AccentA);
+            UiCore.DrawStandaloneCard(sb, title, rows, theme.AccentLight);
             UiCore.FlushFrame(sb);
         }
 
