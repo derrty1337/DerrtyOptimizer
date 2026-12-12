@@ -426,6 +426,8 @@ namespace DerrtyOptimizer
                     }
                 }
                 else if (metaVersion.Equals("VERSION=" + APP_VERSION, StringComparison.OrdinalIgnoreCase) ||
+                         metaVersion.Equals("VERSION=1.0v", StringComparison.OrdinalIgnoreCase) ||
+                         metaVersion.Equals("VERSION=0.9v", StringComparison.OrdinalIgnoreCase) ||
                          metaVersion.Equals("VERSION=0.8v", StringComparison.OrdinalIgnoreCase) ||
                          metaVersion.Equals("VERSION=0.7v", StringComparison.OrdinalIgnoreCase))
                 {
@@ -504,13 +506,18 @@ namespace DerrtyOptimizer
 
         static bool EnsureMsiBackup(MsiDevice d, out string error)
         {
+            return EnsureMsiBackup(d, false, out error);
+        }
+
+        static bool EnsureMsiBackup(MsiDevice d, bool forAffinity, out string error)
+        {
             error = "";
             if (d == null || !IsValidMsiInstanceId(d.InstanceId))
             {
                 error = "некорректный идентификатор устройства";
                 return false;
             }
-            if (MsiBackupDone.Contains(d.InstanceId)) return true;
+            if (MsiBackupDone.Contains(d.InstanceId) && File.Exists(BackupPath)) return true;
 
             RefreshMsiState(d);
 
@@ -532,7 +539,30 @@ namespace DerrtyOptimizer
                 return false;
             }
 
-            string line = "MSI|" + d.InstanceId + "|" + msiStr + "|" + prioStr;
+            bool affinitySupported = !d.DevicePolicyUnsupported &&
+                                     !d.AffinityMaskUnsupported &&
+                                     (!d.HasDevicePolicy || d.DevicePolicy >= 0);
+
+            if (!affinitySupported)
+            {
+                if (forAffinity)
+                {
+                    error = "нестандартное исходное значение DevicePolicy/AssignmentSetOverride";
+                    return false;
+                }
+
+                string legacyLine = "MSI|" + d.InstanceId + "|" + msiStr + "|" + prioStr;
+                return EnsureBackupWithAclPromptEx(legacyLine, out error);
+            }
+
+            string policyStr = d.HasDevicePolicy
+                ? d.DevicePolicy.ToString(CultureInfo.InvariantCulture)
+                : "ABSENT";
+            string maskStr = d.HasAffinityMask
+                ? d.AffinityMask.ToString("X16", CultureInfo.InvariantCulture)
+                : "ABSENT";
+
+            string line = "MSI|" + d.InstanceId + "|" + msiStr + "|" + prioStr + "|" + policyStr + "|" + maskStr;
             if (!EnsureBackupWithAclPromptEx(line, out error))
             {
                 return false;
@@ -553,7 +583,8 @@ namespace DerrtyOptimizer
                 List<string> dataLines = new List<string>();
                 HashSet<string> existingPwrKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 HashSet<string> existingRegKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                HashSet<string> existingMsiKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, int> existingMsiLineIdx = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, int> existingMsiFieldCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 bool modified = (existingLines == null) || !hadSha256;
                 int entryCount = 0;
 
@@ -629,10 +660,12 @@ namespace DerrtyOptimizer
                                 entryCount++;
                             }
                         }
-                        else if (parts[0] == "MSI" && parts.Length == 4 && IsValidMsiInstanceId(parts[1]))
+                        else if (parts[0] == "MSI" && (parts.Length == 4 || parts.Length == 6) && IsValidMsiInstanceId(parts[1]))
                         {
-                            if (existingMsiKeys.Add(parts[1]))
+                            if (!existingMsiLineIdx.ContainsKey(parts[1]))
                             {
+                                existingMsiLineIdx[parts[1]] = dataLines.Count;
+                                existingMsiFieldCount[parts[1]] = parts.Length;
                                 dataLines.Add(l);
                                 entryCount++;
                             }
@@ -697,12 +730,21 @@ namespace DerrtyOptimizer
                 if (!string.IsNullOrEmpty(pendingMsiLine))
                 {
                     string[] pParts = pendingMsiLine.Split('|');
-                    if (pParts.Length == 4 && pParts[0] == "MSI" && IsValidMsiInstanceId(pParts[1]))
+                    if ((pParts.Length == 4 || pParts.Length == 6) && pParts[0] == "MSI" && IsValidMsiInstanceId(pParts[1]))
                     {
-                        if (existingMsiKeys.Add(pParts[1]))
+                        int existIdx;
+                        if (!existingMsiLineIdx.TryGetValue(pParts[1], out existIdx))
                         {
+                            existingMsiLineIdx[pParts[1]] = dataLines.Count;
+                            existingMsiFieldCount[pParts[1]] = pParts.Length;
                             dataLines.Add(pendingMsiLine);
                             entryCount++;
+                            modified = true;
+                        }
+                        else if (existingMsiFieldCount[pParts[1]] == 4 && pParts.Length == 6)
+                        {
+                            dataLines[existIdx] = dataLines[existIdx] + "|" + pParts[4] + "|" + pParts[5];
+                            existingMsiFieldCount[pParts[1]] = 6;
                             modified = true;
                         }
                     }
@@ -897,7 +939,7 @@ namespace DerrtyOptimizer
                             errors++;
                         }
                     }
-                    else if (parts[0] == "MSI" && parts.Length == 4)
+                    else if (parts[0] == "MSI" && (parts.Length == 4 || parts.Length == 6))
                     {
                         if (!IsValidMsiInstanceId(parts[1]))
                         {
@@ -905,7 +947,10 @@ namespace DerrtyOptimizer
                         }
                         else
                         {
-                            RestoreMsiEntry(parts[1], parts[2], parts[3], ref restored, ref errors, ref msiMissing);
+                            bool hasAff = (parts.Length == 6);
+                            string origPolicy = hasAff ? parts[4] : null;
+                            string origMaskHex = hasAff ? parts[5] : null;
+                            RestoreMsiEntry(parts[1], parts[2], parts[3], hasAff, origPolicy, origMaskHex, ref restored, ref errors, ref msiMissing);
                         }
                     }
                     else
@@ -933,7 +978,16 @@ namespace DerrtyOptimizer
             NotifyThemeChanged();
         }
 
-        static void RestoreMsiEntry(string id, string origMsi, string origPrio, ref int restored, ref int errors, ref int msiMissing)
+        static void RestoreMsiEntry(
+            string id,
+            string origMsi,
+            string origPrio,
+            bool hasAffinity,
+            string origPolicy,
+            string origMaskHex,
+            ref int restored,
+            ref int errors,
+            ref int msiMissing)
         {
             if (!RegKeyExists(RegistryHive.LocalMachine, MsiDevKey(id)))
             {
@@ -1008,6 +1062,122 @@ namespace DerrtyOptimizer
                                     if (aff != null)
                                     {
                                         aff.SetValue("DevicePriority", pv, RegistryValueKind.DWord);
+                                        restored++;
+                                    }
+                                    else
+                                    {
+                                        errors++;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                errors++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        errors++;
+                    }
+                }
+            }
+            catch
+            {
+                errors++;
+            }
+
+            if (!hasAffinity) return;
+
+            try
+            {
+                if (origPolicy == "ABSENT")
+                {
+                    if (RegKeyExists(RegistryHive.LocalMachine, MsiAffinityKey(id)))
+                    {
+                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                        using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
+                        {
+                            if (k != null)
+                            {
+                                k.DeleteValue("DevicePolicy", false);
+                                restored++;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    int pol;
+                    if (int.TryParse(origPolicy, NumberStyles.Integer, CultureInfo.InvariantCulture, out pol) && pol >= 0)
+                    {
+                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                        using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                        {
+                            if (dp != null)
+                            {
+                                using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
+                                {
+                                    if (aff != null)
+                                    {
+                                        aff.SetValue("DevicePolicy", pol, RegistryValueKind.DWord);
+                                        restored++;
+                                    }
+                                    else
+                                    {
+                                        errors++;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                errors++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        errors++;
+                    }
+                }
+            }
+            catch
+            {
+                errors++;
+            }
+
+            try
+            {
+                if (origMaskHex == "ABSENT")
+                {
+                    if (RegKeyExists(RegistryHive.LocalMachine, MsiAffinityKey(id)))
+                    {
+                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                        using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
+                        {
+                            if (k != null)
+                            {
+                                k.DeleteValue("AssignmentSetOverride", false);
+                                restored++;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    ulong origMask;
+                    if (ulong.TryParse(origMaskHex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out origMask))
+                    {
+                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                        using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                        {
+                            if (dp != null)
+                            {
+                                using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
+                                {
+                                    if (aff != null)
+                                    {
+                                        aff.SetValue("AssignmentSetOverride", BitConverter.GetBytes(origMask), RegistryValueKind.Binary);
                                         restored++;
                                     }
                                     else

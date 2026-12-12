@@ -89,7 +89,7 @@ namespace DerrtyOptimizer
 
     partial class Program
     {
-        public const string APP_VERSION = "1.0v";
+        public const string APP_VERSION = "1.1v";
 
         const char CH_BLOCK = '\u2588';
         const char CH_TRACK = '\u2500';
@@ -301,8 +301,8 @@ namespace DerrtyOptimizer
             new MenuEntry(5,  "[5] ", "Очистка временных файлов",    "Безопасный фильтр >24 ч.",   15),
             new MenuEntry(6,  "[6] ", "Сеть, пинг и сброс DNS",      "Тест 1.1.1.1 и flushdns",    19),
             new MenuEntry(7,  "[7] ", "Автозагрузка и процессы",     "Менеджер StartupApproved",   20),
-            new MenuEntry(8,  "[8] ", "Режим прерываний (MSI Mode)", "PCI: GPU, Сеть, USB, NVMe",  21),
-            new MenuEntry(9,  "[9] ", "Питание, буст ЦП и таймер",   "Turbo Boost и тест 1 мс",    22),
+            new MenuEntry(8,  "[8] ", "Режим прерываний (MSI Mode)", "PCI: MSI, приоритет, ядра ЦП", 21),
+            new MenuEntry(9,  "[9] ", "Питание, буст ЦП и таймер",   "Буст, джиттер, Standby List", 22),
             new MenuEntry(10, "[10]", "Бэкап и откат настроек",      "SHA-256 откат и точка ОС",   23)
         };
 

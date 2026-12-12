@@ -52,7 +52,14 @@ namespace DerrtyOptimizer
         public bool MsiBranchExists;
         public int MsiValue;
         public int Priority;
+        public bool HasDevicePolicy;
+        public int DevicePolicy;
+        public bool DevicePolicyUnsupported;
+        public bool HasAffinityMask;
+        public ulong AffinityMask;
+        public bool AffinityMaskUnsupported;
         public bool IsCritical;
+        public bool IsStorageCritical;
     }
 
     partial class Program
@@ -1208,11 +1215,204 @@ namespace DerrtyOptimizer
             return true;
         }
 
+        static void ReadMsiAffinityState(MsiDevice d)
+        {
+            d.HasDevicePolicy = false;
+            d.DevicePolicy = -1;
+            d.DevicePolicyUnsupported = false;
+            d.HasAffinityMask = false;
+            d.AffinityMask = 0UL;
+            d.AffinityMaskUnsupported = false;
+
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(d.InstanceId)))
+                {
+                    if (k == null) return;
+
+                    object polObj = k.GetValue("DevicePolicy", null);
+                    if (polObj != null)
+                    {
+                        d.HasDevicePolicy = true;
+                        RegistryValueKind polKind = k.GetValueKind("DevicePolicy");
+                        if (polKind == RegistryValueKind.DWord)
+                        {
+                            d.DevicePolicy = Convert.ToInt32(polObj);
+                            if (d.DevicePolicy < 0)
+                            {
+                                d.DevicePolicyUnsupported = true;
+                            }
+                        }
+                        else
+                        {
+                            d.DevicePolicyUnsupported = true;
+                        }
+                    }
+
+                    object maskObj = k.GetValue("AssignmentSetOverride", null);
+                    if (maskObj != null)
+                    {
+                        d.HasAffinityMask = true;
+                        RegistryValueKind maskKind = k.GetValueKind("AssignmentSetOverride");
+                        if (maskKind == RegistryValueKind.Binary)
+                        {
+                            byte[] raw = maskObj as byte[];
+                            if (raw != null && raw.Length >= 1 && raw.Length <= 8)
+                            {
+                                ulong m = 0UL;
+                                for (int i = 0; i < raw.Length; i++)
+                                {
+                                    m |= ((ulong)raw[i]) << (i * 8);
+                                }
+                                d.AffinityMask = m;
+                            }
+                            else
+                            {
+                                d.AffinityMaskUnsupported = true;
+                            }
+                        }
+                        else
+                        {
+                            d.AffinityMaskUnsupported = true;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
         static void RefreshMsiState(MsiDevice d)
         {
             d.MsiBranchExists = RegKeyExists(RegistryHive.LocalMachine, MsiPropsKey(d.InstanceId));
             d.MsiValue = GetRegInt(RegistryHive.LocalMachine, MsiPropsKey(d.InstanceId), "MSISupported", -1);
             d.Priority = GetRegInt(RegistryHive.LocalMachine, MsiAffinityKey(d.InstanceId), "DevicePriority", -1);
+            ReadMsiAffinityState(d);
+        }
+
+        static string FormatCoreThreads(ulong mask)
+        {
+            List<int> bits = new List<int>();
+            for (int i = 0; i < 64; i++)
+            {
+                if ((mask & (1UL << i)) != 0UL) bits.Add(i);
+            }
+            if (bits.Count == 0) return "[-]";
+            if (bits.Count <= 3)
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append('[');
+                for (int i = 0; i < bits.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(bits[i].ToString(CultureInfo.InvariantCulture));
+                }
+                sb.Append(']');
+                return sb.ToString();
+            }
+            return string.Format("[{0}..{1}]", bits[0], bits[bits.Count - 1]);
+        }
+
+        static string FormatCpuTopologyLine(List<ulong> coreMasks)
+        {
+            int procCount = Environment.ProcessorCount;
+            if (procCount > 64)
+            {
+                return string.Format("ЦП: {0} потоков \u2022 Автотопология для >64 потоков не поддерживается", procCount);
+            }
+            if (coreMasks == null || coreMasks.Count == 0)
+            {
+                return string.Format("ЦП: {0} потоков \u2022 Топология физических ядер недоступна", procCount);
+            }
+
+            int physCores = coreMasks.Count;
+            int totalThreads = 0;
+            int minPerCore = int.MaxValue;
+            int maxPerCore = 0;
+            for (int i = 0; i < physCores; i++)
+            {
+                int cnt = NativeApi.CountBits(coreMasks[i]);
+                totalThreads += cnt;
+                if (cnt < minPerCore) minPerCore = cnt;
+                if (cnt > maxPerCore) maxPerCore = cnt;
+            }
+            if (totalThreads <= 0) totalThreads = procCount;
+
+            string smtTag;
+            if (maxPerCore > 1 && minPerCore == 1) smtTag = " (SMT/Hybrid)";
+            else if (maxPerCore > 1) smtTag = " (SMT)";
+            else smtTag = " (без SMT)";
+
+            string core0Threads = FormatCoreThreads(coreMasks[0]);
+            return string.Format("ЦП: {0} физ. ядер / {1} потоков{2} \u2022 Ядро 0 = {3} (система)",
+                physCores, totalThreads, smtTag, core0Threads);
+        }
+
+        static string FormatAffinityCell(MsiDevice d, List<ulong> coreMasks, out bool isCoreZero, out bool isCustom)
+        {
+            isCoreZero = false;
+            isCustom = false;
+
+            if (!d.HasDevicePolicy && !d.HasAffinityMask)
+            {
+                return "Авто";
+            }
+            if (d.DevicePolicyUnsupported || d.AffinityMaskUnsupported)
+            {
+                isCustom = true;
+                return "Нестанд.";
+            }
+            if (!d.HasDevicePolicy && d.HasAffinityMask)
+            {
+                return "Авто*";
+            }
+            if (d.DevicePolicy == 0)
+            {
+                return "Авто";
+            }
+
+            isCustom = true;
+            if (d.DevicePolicy == 4)
+            {
+                if (!d.HasAffinityMask || d.AffinityMask == 0UL)
+                {
+                    return "П#4 (?)";
+                }
+
+                bool hasCores = (coreMasks != null && coreMasks.Count > 0);
+                if (hasCores)
+                {
+                    if ((d.AffinityMask & coreMasks[0]) != 0UL) isCoreZero = true;
+                    for (int c = 0; c < coreMasks.Count; c++)
+                    {
+                        int firstCpu = NativeApi.GetLowestBitIndex(coreMasks[c]);
+                        ulong firstMask = (firstCpu >= 0) ? (1UL << firstCpu) : 0UL;
+                        if (d.AffinityMask == firstMask || d.AffinityMask == coreMasks[c])
+                        {
+                            return "C" + c.ToString(CultureInfo.InvariantCulture);
+                        }
+                    }
+                }
+                else
+                {
+                    if ((d.AffinityMask & 1UL) != 0UL) isCoreZero = true;
+                }
+
+                if (NativeApi.CountBits(d.AffinityMask) == 1)
+                {
+                    int cpu = NativeApi.GetLowestBitIndex(d.AffinityMask);
+                    return "CPU " + cpu.ToString(CultureInfo.InvariantCulture);
+                }
+
+                string hex = "0x" + d.AffinityMask.ToString("X", CultureInfo.InvariantCulture);
+                return (hex.Length <= 9) ? hex : "Маска";
+            }
+
+            if (d.DevicePolicy == 1) return "Ближ.все";
+            if (d.DevicePolicy == 2) return "Ближ.1";
+            if (d.DevicePolicy == 3) return "Все ядра";
+            if (d.DevicePolicy == 5) return "Распр.";
+            return "Пол. " + d.DevicePolicy.ToString(CultureInfo.InvariantCulture);
         }
 
         static string MsiStatusText(MsiDevice d)
@@ -1310,9 +1510,12 @@ namespace DerrtyOptimizer
 
                             if (cat == null) continue;
 
-                            bool isCritical =
+                            bool isStorageCritical =
                                 cls.Equals("HDC", StringComparison.OrdinalIgnoreCase) ||
-                                cls.Equals("SCSIAdapter", StringComparison.OrdinalIgnoreCase) ||
+                                cls.Equals("SCSIAdapter", StringComparison.OrdinalIgnoreCase);
+
+                            bool isCritical =
+                                isStorageCritical ||
                                 svc.Equals("USBXHCI", StringComparison.OrdinalIgnoreCase) ||
                                 name.IndexOf("xHCI", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                 name.IndexOf("eXtensible Host", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -1325,6 +1528,7 @@ namespace DerrtyOptimizer
                             dev.Category = cat;
                             dev.CategoryOrder = catOrder;
                             dev.IsCritical = isCritical;
+                            dev.IsStorageCritical = isStorageCritical;
                             RefreshMsiState(dev);
                             list.Add(dev);
                         }
@@ -1561,10 +1765,277 @@ namespace DerrtyOptimizer
             }
         }
 
+        static int WriteMsiAffinity(string id, bool resetAuto, int logicalCpu, out string err)
+        {
+            err = "";
+            try
+            {
+                if (!resetAuto)
+                {
+                    if (logicalCpu < 0 || logicalCpu >= 64 || logicalCpu >= Environment.ProcessorCount)
+                    {
+                        err = "индекс потока ЦП вне допустимого диапазона";
+                        return 4;
+                    }
+                    ulong mask = 1UL << logicalCpu;
+                    if (mask == 0UL)
+                    {
+                        err = "нулевая маска прерываний запрещена";
+                        return 4;
+                    }
+
+                    using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                    using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                    {
+                        if (dp == null) return 3;
+                        using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
+                        {
+                            if (aff == null)
+                            {
+                                err = "не удалось открыть Affinity Policy";
+                                return 2;
+                            }
+                            aff.SetValue("DevicePolicy", 4, RegistryValueKind.DWord);
+                            aff.SetValue("AssignmentSetOverride", BitConverter.GetBytes(mask), RegistryValueKind.Binary);
+                            return 0;
+                        }
+                    }
+                }
+
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
+                {
+                    if (k != null)
+                    {
+                        k.DeleteValue("DevicePolicy", false);
+                        k.DeleteValue("AssignmentSetOverride", false);
+                    }
+                    return 0;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return 1;
+            }
+            catch (SecurityException)
+            {
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+                return 2;
+            }
+        }
+
+        static void HandleMsiAffinity(MsiDevice d, List<ulong> coreMasks, List<string> resultRows, ref bool rebootNote)
+        {
+            RefreshMsiState(d);
+
+            bool curIsZero, curIsCustom;
+            string curLabel = FormatAffinityCell(d, coreMasks, out curIsZero, out curIsCustom);
+            bool hasCores = (coreMasks != null && coreMasks.Count > 0);
+
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Привязка прерываний (Affinity): \u00AB" + UiCore.TruncatePlain(d.Name, 36) + "\u00BB (сейчас: " + curLabel + ")",
+                UiCore.CurrentTheme.Accent, true);
+            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[ 0]" + UiCore.Normal() +
+                UiCore.Fg(UiCore.TEXT_PRIMARY) + " Авто (сбросить DevicePolicy и AssignmentSetOverride)", UiCore.TEXT_PRIMARY, false);
+
+            if (hasCores)
+            {
+                int half = (coreMasks.Count + 1) / 2;
+                bool twoCols = (coreMasks.Count >= 4);
+                int rowCount = twoCols ? half : coreMasks.Count;
+
+                for (int r = 0; r < rowCount; r++)
+                {
+                    int leftIdx = r;
+                    int leftCpu = NativeApi.GetLowestBitIndex(coreMasks[leftIdx]);
+                    string leftThreads = FormatCoreThreads(coreMasks[leftIdx]);
+                    string leftTag = (leftIdx == 0) ? " (система)" : "";
+                    Rgb leftColor = (leftIdx == 0) ? UiCore.SEM_WARN : UiCore.TEXT_PRIMARY;
+                    string leftPlain = string.Format("[{0,2}] Ядро {1,-2} {2,-7} {3} CPU {4}{5}",
+                        leftIdx + 1, leftIdx, leftThreads, UiCore.CH_ARROW, leftCpu, leftTag);
+
+                    if (!twoCols)
+                    {
+                        UiCore.WriteLine("    " + leftPlain, leftColor, leftIdx == 0);
+                    }
+                    else
+                    {
+                        int rightIdx = r + half;
+                        string line = "  " + UiCore.Fg(leftColor) + PadFixed(leftPlain, 38);
+                        if (rightIdx < coreMasks.Count)
+                        {
+                            int rightCpu = NativeApi.GetLowestBitIndex(coreMasks[rightIdx]);
+                            string rightThreads = FormatCoreThreads(coreMasks[rightIdx]);
+                            string rightPlain = string.Format("[{0,2}] Ядро {1,-2} {2,-7} {3} CPU {4}",
+                                rightIdx + 1, rightIdx, rightThreads, UiCore.CH_ARROW, rightCpu);
+                            line += "  " + UiCore.Fg(UiCore.TEXT_PRIMARY) + rightPlain;
+                        }
+                        UiCore.WriteLine(line, UiCore.TEXT_PRIMARY, false);
+                    }
+                }
+                UiCore.WriteInlinePrompt(string.Format("Выбор ядра [0-{0}], Esc \u2014 отмена: ", coreMasks.Count));
+            }
+            else
+            {
+                string noTopoMsg = (Environment.ProcessorCount > 64)
+                    ? "  [!] Автотопология для >64 потоков не поддерживается (доступен только [0] Авто)."
+                    : "  [!] Топология физических ядер недоступна (доступен только [0] Авто).";
+                UiCore.WriteLine(noTopoMsg, UiCore.SEM_WARN, false);
+                UiCore.WriteInlinePrompt("Выбор [0], Esc \u2014 отмена: ");
+            }
+
+            bool aEsc;
+            string aRaw = ReadLineOrEsc(out aEsc);
+            if (aEsc || aRaw == null)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
+                return;
+            }
+
+            string aTrim = aRaw.Trim();
+            int choice;
+            int maxChoice = hasCores ? coreMasks.Count : 0;
+            if (aTrim.Length == 0 ||
+                !int.TryParse(aTrim, NumberStyles.Integer, CultureInfo.InvariantCulture, out choice) ||
+                choice < 0 || choice > maxChoice)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
+                return;
+            }
+
+            if (choice == 0)
+            {
+                if (!d.HasDevicePolicy && !d.HasAffinityMask)
+                {
+                    AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
+                        d.Name + ": привязка \u00ABАвто\u00BB \u2014 без изменений");
+                    return;
+                }
+
+                string bErr0;
+                if (!EnsureMsiBackup(d, true, out bErr0))
+                {
+                    AddMsiResult(resultRows, UiCore.SEM_ERR,
+                        "[БЭКАП] " + d.Name + ": " + bErr0 + " \u2014 изменение отменено");
+                    return;
+                }
+
+                string wErr0;
+                int rc0 = WriteMsiAffinity(d.InstanceId, true, -1, out wErr0);
+                if (rc0 == 0)
+                {
+                    AddMsiResult(resultRows, UiCore.SEM_OK,
+                        d.Name + " " + UiCore.CH_ARROW + " ядро: Авто");
+                    rebootNote = true;
+                }
+                else if (rc0 == 1)
+                {
+                    AddMsiResult(resultRows, UiCore.SEM_WARN,
+                        "[НЕТ ПРАВ] " + d.Name + ": ветка защищена (SYSTEM), изменение невозможно");
+                }
+                else
+                {
+                    AddMsiResult(resultRows, UiCore.SEM_ERR,
+                        "[ОШИБКА] " + d.Name + ": " + wErr0);
+                }
+                return;
+            }
+
+            int coreIdx = choice - 1;
+            ulong coreMask = coreMasks[coreIdx];
+            int logicalCpu = NativeApi.GetLowestBitIndex(coreMask);
+            if (logicalCpu < 0 || logicalCpu >= 64 || logicalCpu >= Environment.ProcessorCount)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] " + d.Name + ": недопустимый индекс потока ЦП (" + logicalCpu + ")");
+                return;
+            }
+
+            ulong targetMask = 1UL << logicalCpu;
+            if (targetMask == 0UL)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] " + d.Name + ": нулевая маска прерываний запрещена");
+                return;
+            }
+
+            if (d.HasDevicePolicy && !d.DevicePolicyUnsupported && d.DevicePolicy == 4 &&
+                d.HasAffinityMask && !d.AffinityMaskUnsupported && d.AffinityMask == targetMask)
+            {
+                AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
+                    string.Format("{0}: привязка C{1} (CPU {2}) \u2014 без изменений", d.Name, coreIdx, logicalCpu));
+                return;
+            }
+
+            bool warnCore0 = (coreIdx == 0);
+            bool warnStorage = d.IsStorageCritical;
+            if (warnCore0 || warnStorage)
+            {
+                UiCore.WriteEmptyLine();
+                if (warnStorage)
+                {
+                    UiCore.WriteLine("  [!] РИСК: \u00AB" + UiCore.TruncatePlain(d.Name, 44) + "\u00BB \u2014 контроллер хранения (" + d.Category + ").", UiCore.SEM_ERR, true);
+                    UiCore.WriteLine("      Ручная привязка NVMe/SATA к одному ядру может снизить IOPS или вызвать сбой.", UiCore.SEM_ERR, true);
+                }
+                if (warnCore0)
+                {
+                    UiCore.WriteLine("  [!] ВНИМАНИЕ: выбрано Ядро 0 (CPU " + logicalCpu + ") \u2014 системное ядро таймеров и DPC Windows.", warnStorage ? UiCore.SEM_ERR : UiCore.SEM_WARN, true);
+                    UiCore.WriteLine("      Привязка устройств к Ядру 0 обычно увеличивает задержки прерываний.", warnStorage ? UiCore.SEM_ERR : UiCore.SEM_WARN, false);
+                }
+                UiCore.WriteInlinePrompt("Всё равно привязать прерывания к Ядру " + coreIdx + "? [Y/Д \u2014 да, любая другая \u2014 отмена]: ");
+                bool confEsc;
+                string confRaw = ReadLineOrEsc(out confEsc);
+                if (confEsc || !IsYesInput(confRaw))
+                {
+                    AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
+                    return;
+                }
+            }
+
+            string bErr;
+            if (!EnsureMsiBackup(d, true, out bErr))
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[БЭКАП] " + d.Name + ": " + bErr + " \u2014 изменение отменено");
+                return;
+            }
+
+            string wErr;
+            int rc = WriteMsiAffinity(d.InstanceId, false, logicalCpu, out wErr);
+            if (rc == 0)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_OK,
+                    string.Format("{0} {1} ядро: C{2} (CPU {3})", d.Name, UiCore.CH_ARROW, coreIdx, logicalCpu));
+                rebootNote = true;
+            }
+            else if (rc == 1)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_WARN,
+                    "[НЕТ ПРАВ] " + d.Name + ": ветка защищена (SYSTEM), изменение невозможно");
+            }
+            else if (rc == 3)
+            {
+                AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
+                    "[НЕТ ПОДД.] " + d.Name + ": ветка Device Parameters отсутствует");
+            }
+            else
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] " + d.Name + ": " + wErr);
+            }
+        }
+
         static void MenuMsiMode()
         {
             List<string> resultRows = new List<string>();
             bool rebootNote = false;
+            List<ulong> coreMasks = NativeApi.GetPhysicalCoreMasks();
+            string topoLine = FormatCpuTopologyLine(coreMasks);
+            bool topoOk = (coreMasks != null && coreMasks.Count > 0);
 
             while (true)
             {
@@ -1573,12 +2044,15 @@ namespace DerrtyOptimizer
 
                 UiTheme theme = UiCore.CurrentTheme;
                 StringBuilder sb = new StringBuilder(6144);
-                UiCore.BeginFrame(sb, 3, false);
+                UiCore.BeginFrame(sb, 4, false);
 
                 UiCore.AppendHudTop(sb, theme, theme.HudTitle);
                 string hdrInner = "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
-                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "РЕЖИМ ПРЕРЫВАНИЙ PCI (MSI MODE) И ПРИОРИТЕТ" + UiCore.Normal();
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ПРЕРЫВАНИЯ PCI: MSI MODE, ПРИОРИТЕТ И AFFINITY" + UiCore.Normal();
                 UiCore.AppendPanelRow(sb, theme, hdrInner);
+                string topoInner = "  " + UiCore.Fg(topoOk ? UiCore.TEXT_SECONDARY : UiCore.SEM_WARN) +
+                    UiCore.TruncatePlain(topoLine, 78);
+                UiCore.AppendPanelRow(sb, theme, topoInner);
                 UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад в меню", theme.Name);
                 sb.Append(UiCore.CanvasEol());
 
@@ -1598,9 +2072,10 @@ namespace DerrtyOptimizer
                         " " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
                         PadFixed("#", 4) + " " +
                         PadFixed("Тип", 7) + " " +
-                        PadFixed("Устройство", 40) + " " +
-                        PadFixed("MSI", 11) + "  " +
-                        "Приоритет");
+                        PadFixed("Устройство", 35) + " " +
+                        PadFixed("MSI", 11) + " " +
+                        PadFixed("Приоритет", 9) + " " +
+                        PadFixed("Ядро", 9));
 
                     for (int i = 0; i < devices.Count; i++)
                     {
@@ -1609,6 +2084,9 @@ namespace DerrtyOptimizer
                         string status = MsiStatusText(d);
                         string prioText = PriorityText(d.Priority);
 
+                        bool affCore0, affCustom;
+                        string affText = FormatAffinityCell(d, coreMasks, out affCore0, out affCustom);
+
                         Rgb catRgb = d.IsCritical ? UiCore.SEM_WARN : UiCore.TEXT_SECONDARY;
                         Rgb nameRgb = d.MsiBranchExists ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
                         bool msiOn = d.MsiBranchExists && d.MsiValue == 1;
@@ -1616,25 +2094,27 @@ namespace DerrtyOptimizer
                             ? (UiCore.Bold() + UiCore.Fg(UiCore.SEM_OK) + PadFixed(status, 11) + UiCore.Normal())
                             : (UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(status, 11));
                         Rgb prioRgb = (d.Priority <= 0) ? UiCore.TEXT_SECONDARY : UiCore.TEXT_PRIMARY;
+                        Rgb affRgb = affCore0 ? UiCore.SEM_WARN : (affCustom ? theme.Accent : UiCore.TEXT_SECONDARY);
 
                         string row =
                             " " + UiCore.Bold() + UiCore.Fg(theme.Accent) + idxStr + UiCore.Normal() +
                             " " + UiCore.Fg(catRgb) + PadFixed(d.Category, 7) +
-                            " " + UiCore.Fg(nameRgb) + PadFixed(UiCore.TruncatePlain(d.Name, 40), 40) +
+                            " " + UiCore.Fg(nameRgb) + PadFixed(UiCore.TruncatePlain(d.Name, 35), 35) +
                             " " + statusCell +
-                            "  " + UiCore.Fg(prioRgb) + PadFixed(prioText, 9);
+                            " " + UiCore.Fg(prioRgb) + PadFixed(prioText, 9) +
+                            " " + (affCustom ? UiCore.Bold() : "") + UiCore.Fg(affRgb) + PadFixed(affText, 9) + UiCore.Normal();
                         rows.Add(row);
                     }
                 }
 
-                UiCore.DrawStandaloneCard(sb, "УСТРОЙСТВА PCI (MSI / ПРИОРИТЕТ)", rows, theme.Accent);
+                UiCore.DrawStandaloneCard(sb, "УСТРОЙСТВА PCI (MSI / ПРИОРИТЕТ / ЯДРО)", rows, theme.Accent);
 
                 if (rebootNote)
                 {
                     sb.Append(UiCore.CanvasEol());
                     sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
                     sb.Append(UiCore.LeftMargin() + "  " + UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + UiCore.CH_SQ +
-                        " Изменения MSI и приоритета вступят в силу только после перезагрузки ПК!" + UiCore.Normal());
+                        " Изменения MSI, приоритета и Affinity вступят в силу после перезагрузки!" + UiCore.Normal());
                     sb.Append(UiCore.CanvasEol());
                 }
 
@@ -1647,12 +2127,12 @@ namespace DerrtyOptimizer
                 UiCore.FlushFrame(sb);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
-                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Номер (1) или список (1, 3) — переключить MSI ВКЛ/ВЫКЛ. p 2 или п 2 — приоритет прерываний. 0 или Esc — назад."));
-                tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "[НЕТ ПОДД.] — драйвер не объявил поддержку MSI, включение заблокировано. Перед первым изменением устройства исходное состояние сохраняется в бэкап (откат в [10])."));
-                tips.Add(MakeTip("РИСК", ConsoleColor.Yellow, "Янтарные категории (NVMe/SATA/USB xHCI) критичны: отключение MSI требует подтверждения Y/Д. Аудио и устройства без проблем лучше не трогать."));
+                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Номер (1, 3) \u2014 MSI ВКЛ/ВЫКЛ. p N (п N) \u2014 приоритет. a N (а N) \u2014 привязка к физ. ядру ЦП (Affinity). 0 / Esc \u2014 назад."));
+                tips.Add(MakeTip("AFFINITY", ConsoleColor.Cyan, "GPU/Сеть/USB иногда разводят по отдельным свободным ядрам (не Ядро 0). Для отмены привязки выбери [0] Авто или откат в [10]."));
+                tips.Add(MakeTip("РИСК", ConsoleColor.Yellow, "NVMe/SATA/USB xHCI критичны: отключение MSI и привязка контроллеров хранения (или выбор Ядра 0) требуют подтверждения Y/Д."));
                 DrawAdviceBox("СОВЕТ", tips);
 
-                UiCore.WritePrompt("Номера для MSI (1, 3) | p N — приоритет | 0 или Esc — назад");
+                UiCore.WritePrompt("MSI (1, 3) | p N \u2014 приор. | a N \u2014 ядро | 0 / Esc \u2014 назад");
                 bool escaped;
                 string rawInput = ReadLineOrEsc(out escaped);
                 if (escaped || rawInput == null)
@@ -1692,6 +2172,28 @@ namespace DerrtyOptimizer
                     }
 
                     HandleMsiPriority(devices[pNum - 1], resultRows, ref rebootNote);
+                    continue;
+                }
+
+                if (lower[0] == 'a' || lower[0] == '\u0430')
+                {
+                    if (devices.Count == 0)
+                    {
+                        AddMsiResult(resultRows, UiCore.SEM_ERR, "Список PCI-устройств пуст.");
+                        continue;
+                    }
+
+                    string arg = trimmed.Substring(1).Trim();
+                    int aNum;
+                    if (!int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out aNum) ||
+                        aNum < 1 || aNum > devices.Count)
+                    {
+                        AddMsiResult(resultRows, UiCore.SEM_ERR,
+                            "Неверный ввод: введи a <номер> от 1 до " + devices.Count + ".");
+                        continue;
+                    }
+
+                    HandleMsiAffinity(devices[aNum - 1], coreMasks, resultRows, ref rebootNote);
                     continue;
                 }
 
@@ -1737,7 +2239,7 @@ namespace DerrtyOptimizer
                     else
                     {
                         AddMsiResult(resultRows, UiCore.SEM_ERR,
-                            "Неверный ввод. Введи номера от 1 до " + devices.Count + " (или p <номер>, 0 / Esc).");
+                            "Неверный ввод. Введи номера от 1 до " + devices.Count + " (или p N, a N, 0 / Esc).");
                     }
                     continue;
                 }
@@ -1755,68 +2257,272 @@ namespace DerrtyOptimizer
             }
         }
 
-        // ==================== [9] ПИТАНИЕ, БУСТ ЦП И ТАЙМЕР ====================
+        // ==================== [9] ПИТАНИЕ, БУСТ ЦП, ТАЙМЕР И STANDBY LIST ====================
+        static void RunTimerJitterTest()
+        {
+            UiCore.BeginScreen("МОНИТОР ТАЙМЕРА И ДЖИТТЕРА ПЛАНИРОВЩИКА ОС");
+            UiTheme theme = UiCore.CurrentTheme;
+
+            double minResMs, maxResMs, curResMs;
+            bool hasRes = NativeApi.TryQueryTimerResolutionMs(out minResMs, out maxResMs, out curResMs);
+
+            StringBuilder resSb = new StringBuilder(1024);
+            List<string> resRows = new List<string>();
+            if (hasRes)
+            {
+                resRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed("Мин. разрешение (грубый шаг):", 32) +
+                    UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("{0:F3} мс", minResMs));
+                resRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed("Макс. разрешение (точный шаг):", 32) +
+                    UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("{0:F3} мс", maxResMs));
+                resRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed("Текущее разрешение ОС:", 32) +
+                    UiCore.Bold() + UiCore.Fg(theme.Accent) + string.Format("{0:F3} мс", curResMs) + UiCore.Normal());
+            }
+            else
+            {
+                resRows.Add("  " + UiCore.Fg(UiCore.SEM_WARN) + "Не удалось прочитать параметры NtQueryTimerResolution.");
+            }
+            UiCore.DrawStandaloneCard(resSb, "СИСТЕМНЫЙ ТАЙМЕР (NtQueryTimerResolution)", resRows, theme.Accent);
+            UiCore.FlushFrame(resSb);
+
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Выполняю 150 замеров Thread.Sleep(1) через Stopwatch.GetTimestamp()...", UiCore.TEXT_SECONDARY, false);
+
+            const int SAMPLE_COUNT = 150;
+            double[] samples = new double[SAMPLE_COUNT];
+            double tickToMs = 1000.0 / (double)Stopwatch.Frequency;
+
+            // Короткий прогрев JIT без влияния на замеры
+            for (int w = 0; w < 2; w++)
+            {
+                long wt0 = Stopwatch.GetTimestamp();
+                Thread.Sleep(1);
+                long wt1 = Stopwatch.GetTimestamp();
+                if (wt1 < wt0) break;
+            }
+
+            double sum = 0.0;
+            double maxMs = 0.0;
+            for (int i = 0; i < SAMPLE_COUNT; i++)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                Thread.Sleep(1);
+                long t1 = Stopwatch.GetTimestamp();
+                double dt = (t1 - t0) * tickToMs;
+                if (dt < 0.0) dt = 0.0;
+                samples[i] = dt;
+                sum += dt;
+                if (dt > maxMs) maxMs = dt;
+            }
+
+            double avgMs = sum / (double)SAMPLE_COUNT;
+
+            double sumSq = 0.0;
+            for (int i = 0; i < SAMPLE_COUNT; i++)
+            {
+                double diff = samples[i] - avgMs;
+                sumSq += diff * diff;
+            }
+            double jitterMs = Math.Sqrt(sumSq / (double)SAMPLE_COUNT);
+
+            double[] sorted = new double[SAMPLE_COUNT];
+            Array.Copy(samples, sorted, SAMPLE_COUNT);
+            Array.Sort(sorted);
+            int p95Idx = (int)Math.Ceiling(0.95 * SAMPLE_COUNT) - 1;
+            if (p95Idx < 0) p95Idx = 0;
+            if (p95Idx >= SAMPLE_COUNT) p95Idx = SAMPLE_COUNT - 1;
+            double p95Ms = sorted[p95Idx];
+
+            double spikeDelta = maxMs - avgMs;
+            double p95Delta = p95Ms - avgMs;
+
+            string verdict;
+            Rgb verdictRgb;
+            if (jitterMs > 3.0 || spikeDelta > 15.0 || p95Delta > 6.0)
+            {
+                verdict = "Есть микрофризы планировщика (высокий джиттер / всплески)";
+                verdictRgb = UiCore.SEM_ERR;
+            }
+            else if (jitterMs > 1.2 || spikeDelta > 6.0 || p95Delta > 2.5)
+            {
+                verdict = "Умеренный джиттер (фоновая нагрузка или драйверы)";
+                verdictRgb = UiCore.SEM_WARN;
+            }
+            else
+            {
+                verdict = "Стабильно (ровный отклик планировщика ОС)";
+                verdictRgb = UiCore.SEM_OK;
+            }
+
+            StringBuilder statSb = new StringBuilder(1024);
+            statSb.Append(UiCore.CanvasEol());
+            List<string> statRows = new List<string>();
+            statRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed("Средний шаг (Avg):", 32) +
+                UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("{0:F2} мс", avgMs) + UiCore.Normal());
+            statRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed("95-й перцентиль (P95):", 32) +
+                UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("{0:F2} мс", p95Ms));
+            statRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed("Макс. всплеск (Max):", 32) +
+                UiCore.Fg(spikeDelta > 15.0 ? UiCore.SEM_ERR : (spikeDelta > 6.0 ? UiCore.SEM_WARN : UiCore.TEXT_PRIMARY)) +
+                string.Format("{0:F2} мс", maxMs));
+            statRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed("Джиттер (отклонение):", 32) +
+                UiCore.Bold() + UiCore.Fg(verdictRgb) + string.Format("{0:F2} мс", jitterMs) + UiCore.Normal());
+            UiCore.DrawStandaloneCard(statSb, "ЗАМЕРЫ ПЛАНИРОВЩИКА (150 x Thread.Sleep(1))", statRows, theme.Accent);
+            UiCore.FlushFrame(statSb);
+
+            UiCore.DrawResultBox("ВЕРДИКТ ПЛАНИРОВЩИКА", new string[]
+            {
+                UiCore.Bold() + UiCore.Fg(verdictRgb) + verdict + UiCore.Normal()
+            }, verdictRgb);
+
+            List<AdviceItem> tips = new List<AdviceItem>();
+            if (hasRes && curResMs >= 10.0)
+            {
+                tips.Add(MakeTip("РЕЖИМ ПРОСТОЯ", ConsoleColor.Cyan, "В простое Windows держит шаг таймера ~15.6 мс для экономии энергии \u2014 это норма. При запуске игр ОС сама ускоряет его до 0.5-1.0 мс."));
+            }
+            if (verdictRgb.R == UiCore.SEM_ERR.R && verdictRgb.G == UiCore.SEM_ERR.G && verdictRgb.B == UiCore.SEM_ERR.B)
+            {
+                tips.Add(MakeTip("ЧТО ПРОВЕРИТЬ", ConsoleColor.Yellow, "Закрой фоновые программы (пункт [7]) и проверь режим прерываний MSI/Affinity сетевой карты и GPU в пункте [8]."));
+            }
+            else
+            {
+                tips.Add(MakeTip("БЕЗ ПРАВОК ОС", ConsoleColor.Green, "Тест выполняется только на чтение и не меняет реестр или системный таймер (никаких фоновых костылей)."));
+            }
+            DrawAdviceBox("ПОЯСНЕНИЕ", tips);
+
+            Pause();
+        }
+
+        static void RunStandbyListPurge()
+        {
+            UiCore.BeginScreen("ОЧИСТКА КЭШИРОВАННОЙ ПАМЯТИ (STANDBY LIST)");
+
+            double beforeMb = NativeApi.GetStandbyMemoryMb();
+            if (beforeMb >= 0.0)
+            {
+                UiCore.WriteLine(string.Format("  Standby List до очистки:     {0:F1} МБ", beforeMb), UiCore.TEXT_PRIMARY, false);
+            }
+            else
+            {
+                UiCore.WriteLine("  Standby List до очистки:     Недоступно (запрос отклонён ОС)", UiCore.SEM_WARN, false);
+            }
+
+            UiCore.WriteLine("  Выполняю MemoryPurgeStandbyList (NtSetSystemInformation)...", UiCore.TEXT_SECONDARY, false);
+
+            string purgeErr;
+            bool ok = NativeApi.PurgeStandbyList(out purgeErr);
+            if (!ok)
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  [ERR] Не удалось очистить Standby List: " + purgeErr, UiCore.SEM_ERR, true);
+
+                List<AdviceItem> errTips = new List<AdviceItem>();
+                errTips.Add(MakeTip("ПРИЧИНА", ConsoleColor.Yellow, "Операция требует прав Администратора и привилегии SeProfileSingleProcessPrivilege."));
+                DrawAdviceBox("СОВЕТ", errTips);
+                Pause();
+                return;
+            }
+
+            Thread.Sleep(150);
+            double afterMb = NativeApi.GetStandbyMemoryMb();
+
+            if (beforeMb >= 0.0 && afterMb >= 0.0)
+            {
+                double freedMb = beforeMb - afterMb;
+                if (freedMb < 0.0) freedMb = 0.0;
+
+                UiCore.WriteLine(string.Format("  Standby List после очистки:  {0:F1} МБ", afterMb), UiCore.SEM_OK, false);
+
+                UiCore.DrawResultBox("ИТОГ ОЧИСТКИ STANDBY LIST", new string[]
+                {
+                    UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("До: {0:F1} МБ   {1}   После: {2:F1} МБ", beforeMb, UiCore.CH_ARROW, afterMb),
+                    UiCore.Bold() + UiCore.Fg(UiCore.SEM_OK) + string.Format("Освобождено кэша ОЗУ: {0:F1} МБ", freedMb) + UiCore.Normal()
+                }, UiCore.SEM_OK);
+            }
+            else
+            {
+                string detail = (afterMb >= 0.0)
+                    ? string.Format("Текущий объём Standby List: {0:F1} МБ", afterMb)
+                    : "Счётчик объёма Standby List недоступен в текущей конфигурации ОС";
+                UiCore.DrawResultBox("ИТОГ ОЧИСТКИ STANDBY LIST", new string[]
+                {
+                    UiCore.Bold() + UiCore.Fg(UiCore.SEM_OK) + "Команда MemoryPurgeStandbyList выполнена успешно" + UiCore.Normal(),
+                    UiCore.Fg(UiCore.TEXT_SECONDARY) + detail
+                }, UiCore.SEM_OK);
+            }
+
+            List<AdviceItem> tips = new List<AdviceItem>();
+            tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "Очищен только резервный файловый кэш ОЗУ (Standby List) в памяти \u2014 реестр, файлы и работающие программы не затрагиваются."));
+            tips.Add(MakeTip("КОГДА ПОЛЕЗНО", Accent, "Помогает убрать микрофризы перед запуском тяжёлых игр, когда кэш Windows занимает почти всю свободную ОЗУ."));
+            DrawAdviceBox("СОВЕТ", tips);
+
+            Pause();
+        }
+
         static void MenuPowerAndTimer()
         {
             while (true)
             {
-                UiCore.BeginScreen("ПИТАНИЕ, РЕЖИМ БУСТА ЦП И ТЕСТ ТАЙМЕРА");
+                UiCore.BeginScreen("ПИТАНИЕ, БУСТ ЦП, ТАЙМЕР И STANDBY LIST");
 
-                UiCore.WriteLine("  Схема питания:      " + GetActivePowerSchemeName(), UiCore.TEXT_PRIMARY, false);
-                UiCore.WriteLine("  От сети (AC):       " + FormatAcPowerStatus(), UiCore.TEXT_PRIMARY, false);
-                UiCore.WriteLine("  Буст процессора:    " + FormatBoostStatus(true), UiCore.TEXT_PRIMARY, false);
+                string schemeName = UiCore.TruncatePlain(GetActivePowerSchemeName(), 54);
+                string acStatus = UiCore.TruncatePlain(FormatAcPowerStatus(), 54);
+                string boostStatus = UiCore.TruncatePlain(FormatBoostStatus(true), 54);
 
-                UiCore.WriteEmptyLine();
-                UiCore.WriteLine("  Тест отклика планировщика Windows (30 тактов по 1 мс)...", UiCore.TEXT_SECONDARY, false);
-                Stopwatch sw = new Stopwatch();
-                double sum = 0, max = 0;
-                for (int i = 0; i < 30; i++)
-                {
-                    sw.Restart();
-                    Thread.Sleep(1);
-                    sw.Stop();
-                    double ms = sw.Elapsed.TotalMilliseconds;
-                    sum += ms;
-                    if (ms > max) max = ms;
-                }
-                double avg = sum / 30.0;
+                double minResMs, maxResMs, curResMs;
+                bool hasTimerRes = NativeApi.TryQueryTimerResolutionMs(out minResMs, out maxResMs, out curResMs);
+                string timerLine = hasTimerRes
+                    ? string.Format("{0:F3} мс  (Мин: {1:F3} / Макс: {2:F3} мс)", curResMs, minResMs, maxResMs)
+                    : "Недоступно";
 
-                UiCore.WriteLine(string.Format("  Результат:          Среднее = {0:F2} мс  |  Максимум = {1:F2} мс", avg, max), UiCore.CurrentTheme.Accent, true);
+                double standbyMb = NativeApi.GetStandbyMemoryMb();
+                string standbyLine = (standbyMb >= 0.0)
+                    ? string.Format("{0:F1} МБ (кэшированная ОЗУ Windows)", standbyMb)
+                    : "Недоступно";
+
+                UiCore.WriteLine("  Схема питания:      " + schemeName, UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  От сети (AC):       " + acStatus, UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  Буст процессора:    " + boostStatus, UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  Таймер ОС (NT):     " + timerLine, UiCore.CurrentTheme.Accent, true);
+                UiCore.WriteLine("  Standby List:       " + standbyLine, UiCore.TEXT_PRIMARY, false);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
                 if (!IsLaptop)
                 {
-                    tips.Add(MakeTip("ЧТО ВЫБРАТЬ", ConsoleColor.Green, "Для ПК ничего менять не нужно — стандартный режим [1] Агрессивный уже даёт полную частоту в играх. Жми [0] для выхода."));
-                    tips.Add(MakeTip("СХЕМА ПИТАНИЯ", Accent, "«Сбалансированная» — правильный выбор для современных ПК: в простое процессор отдыхает, а в играх сразу разгоняется на максимум."));
+                    tips.Add(MakeTip("БУСТ ЦП", ConsoleColor.Green, "Для ПК оставь [1] Агрессивный и схему «Сбалансированная» \u2014 процессор сам разгоняется в играх и отдыхает в простое."));
                 }
                 else
                 {
-                    tips.Add(MakeTip("ЧТО ВЫБРАТЬ", ConsoleColor.Yellow, "Если ноутбук не перегревается — оставь [1] Агрессивный. Если CPU греется до 90-95 C, пробуй [2] Умеренный или [3] Отключить буст (сильно снизит нагрев ценой пиковых частот)."));
-                    tips.Add(MakeTip("БАТАРЕЯ", Accent, "Выбор ниже влияет только на работу от розетки. Перед изменением автоматически создаётся бэкап (откат в [10])."));
+                    tips.Add(MakeTip("БУСТ ЦП", ConsoleColor.Yellow, "При нагреве до 90-95 C пробуй [2] Умеренный или [3] Отключён (влияет только на работу от сети AC, бэкап создаётся автоматически)."));
                 }
-                if (avg <= 2.5)
-                {
-                    tips.Add(MakeTip("ТАЙМЕР ОС", ConsoleColor.Green, "Отклик планировщика отличный (1-2 мс) — система работает ровно, дополнительные правки не нужны."));
-                }
-                else
-                {
-                    tips.Add(MakeTip("ТАЙМЕР ОС", ConsoleColor.Cyan, "В простое Windows экономит ресурсы (до 15 мс) — это норма. Как только запустишь игру, отклик сам ускорится до 1 мс."));
-                }
+                tips.Add(MakeTip("ТАЙМЕР / ОЗУ", Accent, "[4] проверяет стабильность планировщика ОС (150 замеров, P95, джиттер). [5] очищает Standby List без изменения реестра."));
                 DrawAdviceBox("СОВЕТ", tips);
 
                 UiCore.WriteEmptyLine();
-                UiCore.WriteLine("  Выбрать режим Turbo Boost процессора (только от сети):", UiCore.TEXT_PRIMARY, true);
-                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Агрессивный  — максимальная частота в играх (стандарт Windows)", UiCore.TEXT_PRIMARY, false);
-                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Умеренный    — более плавный разгон (Enabled)", UiCore.TEXT_PRIMARY, false);
-                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Отключён     — без Turbo Boost (реально снижает перегрев 90+ C)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  Управление питанием, таймером и кэшем ОЗУ:", UiCore.TEXT_PRIMARY, true);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Буст ЦП: Агрессивный  \u2014 максимум частоты в играх (стандарт)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Буст ЦП: Умеренный    \u2014 плавный разгон (Enabled)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Буст ЦП: Отключён     \u2014 снижает перегрев 90+ C (ноутбук)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[4]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Тест таймера и джиттера ОС (150 замеров по 1 мс)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[5]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Очистка кэшированной памяти (Standby List Purge)", UiCore.TEXT_PRIMARY, false);
                 UiCore.WriteLine("    [0] Назад в меню", UiCore.TEXT_SECONDARY, false);
 
-                UiCore.WritePrompt("Выбор [0-3]");
-                string rawCh = Console.ReadLine();
-                if (rawCh == null) return;
+                UiCore.WritePrompt("Выбор [0-5] | Esc \u2014 назад");
+                bool escaped;
+                string rawCh = ReadLineOrEsc(out escaped);
+                if (escaped || rawCh == null) return;
                 string ch = rawCh.Trim();
 
                 if (ch == "0" || ch == "") return;
+
+                if (ch == "4")
+                {
+                    RunTimerJitterTest();
+                    continue;
+                }
+                if (ch == "5")
+                {
+                    RunStandbyListPurge();
+                    continue;
+                }
 
                 if (ch == "1" || ch == "2" || ch == "3")
                 {
