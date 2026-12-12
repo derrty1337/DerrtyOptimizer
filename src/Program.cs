@@ -89,7 +89,7 @@ namespace DerrtyOptimizer
 
     partial class Program
     {
-        public const string APP_VERSION = "1.1v";
+        public const string APP_VERSION = "1.2v";
 
         const char CH_BLOCK = '\u2588';
         const char CH_TRACK = '\u2500';
@@ -100,6 +100,7 @@ namespace DerrtyOptimizer
         static readonly string SystemPsModulesDir = Path.Combine(SystemDir, @"WindowsPowerShell\v1.0\Modules");
         static readonly string BackupDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DerrtyOptimizer");
         static readonly string BackupPath = Path.Combine(BackupDir, "derrty_backup.txt");
+        static readonly string GamesListPath = Path.Combine(BackupDir, "games.txt");
 
         static readonly string ExePowerCfg   = Path.Combine(SystemDir, "powercfg.exe");
         static readonly string ExeBcdEdit    = Path.Combine(SystemDir, "bcdedit.exe");
@@ -149,6 +150,21 @@ namespace DerrtyOptimizer
         const string REG_CDM     = @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
         const string REG_ADINFO  = @"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo";
         const string REG_PRIVACY = @"Software\Microsoft\Windows\CurrentVersion\Privacy";
+        const string REG_NET_CLASS = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}";
+        const string REG_TCPIP_INTERFACES = @"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces";
+        const string REG_APPCOMPAT_LAYERS = @"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+
+        static readonly string[] ManagedNicPowerParams = new string[]
+        {
+            "*EEE",
+            "EEELinkAdvertisement",
+            "AdvancedEEE",
+            "EnableGreenEthernet",
+            "GigaLite",
+            "PowerSavingMode"
+        };
+
+        const string NIC_PARAM_INT_MOD = "*InterruptModeration";
 
         static readonly string[] CdmKeys = new string[]
         {
@@ -299,8 +315,8 @@ namespace DerrtyOptimizer
             new MenuEntry(3,  "[3] ", "Система и отчёт (.txt)",      "Железо, драйверы, экспорт",  13),
             new MenuEntry(4,  "[4] ", "Проверка файлов (DISM/SFC)",  "Целостность компонентов ОС", 14),
             new MenuEntry(5,  "[5] ", "Очистка временных файлов",    "Безопасный фильтр >24 ч.",   15),
-            new MenuEntry(6,  "[6] ", "Сеть, пинг и сброс DNS",      "Тест 1.1.1.1 и flushdns",    19),
-            new MenuEntry(7,  "[7] ", "Автозагрузка и процессы",     "Менеджер StartupApproved",   20),
+            new MenuEntry(6,  "[6] ", "Сеть, пинг и тюнинг NIC/TCP", "Пинг, DNS, тюнинг NIC и TCP", 19),
+            new MenuEntry(7,  "[7] ", "Автозагрузка и Game Watchdog", "StartupApproved, High/C0, FSO", 20),
             new MenuEntry(8,  "[8] ", "Режим прерываний (MSI Mode)", "PCI: MSI, приоритет, ядра ЦП", 21),
             new MenuEntry(9,  "[9] ", "Питание, буст ЦП и таймер",   "Буст, джиттер, Standby List", 22),
             new MenuEntry(10, "[10]", "Бэкап и откат настроек",      "SHA-256 откат и точка ОС",   23)
@@ -1054,7 +1070,13 @@ namespace DerrtyOptimizer
 
         static string ReadLineOrEsc(out bool escaped)
         {
+            return ReadLineOrEsc(96, out escaped);
+        }
+
+        static string ReadLineOrEsc(int maxLen, out bool escaped)
+        {
             escaped = false;
+            if (maxLen < 1) maxLen = 96;
             if (Console.IsInputRedirected)
             {
                 return Console.ReadLine();
@@ -1084,7 +1106,7 @@ namespace DerrtyOptimizer
                     }
                     continue;
                 }
-                if (ki.KeyChar >= 32 && buf.Length < 96)
+                if (ki.KeyChar >= 32 && buf.Length < maxLen)
                 {
                     buf.Append(ki.KeyChar);
                     Console.Write(ki.KeyChar);

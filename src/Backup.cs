@@ -49,7 +49,7 @@ namespace DerrtyOptimizer
             }
             else
             {
-                tips.Add(MakeTip("ОТКАТ", ConsoleColor.Yellow, "Резервная копия ещё не создана — она появится автоматически при первом применении настроек в [1], [8] или [9]."));
+                tips.Add(MakeTip("ОТКАТ", ConsoleColor.Yellow, "Резервная копия ещё не создана \u2014 она появится автоматически при первом применении настроек в [1], [6], [7], [8] или [9]."));
             }
             tips.Add(MakeTip("ТОЧКА WINDOWS", Accent, "Нажми [2] перед установкой новых драйверов или крупных обновлений — это полная страховка всей системы."));
             DrawAdviceBox("СОВЕТ", tips);
@@ -287,12 +287,245 @@ namespace DerrtyOptimizer
                     File.SetAccessControl(BackupPath, fs);
                 }
 
+                if (File.Exists(GamesListPath))
+                {
+                    if ((File.GetAttributes(GamesListPath) & FileAttributes.ReparsePoint) == 0)
+                    {
+                        FileSecurity gfsExisting = File.GetAccessControl(GamesListPath);
+                        if (IsPrivilegedSid(gfsExisting.GetOwner(typeof(SecurityIdentifier))))
+                        {
+                            FileSecurity gfs = new FileSecurity();
+                            gfs.SetOwner(admins);
+                            gfs.SetAccessRuleProtection(true, false);
+                            gfs.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+                            gfs.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+                            File.SetAccessControl(GamesListPath, gfs);
+                        }
+                    }
+                }
+
                 return ValidateExistingBackupSecurity(out error);
             }
             catch (Exception ex)
             {
                 error = ex.Message;
                 return false;
+            }
+        }
+
+        static bool ValidateProtectedFileSecurity(string filePath, string fileLabel, out string error)
+        {
+            error = "";
+            try
+            {
+                if (Directory.Exists(BackupDir))
+                {
+                    if (HasReparsePointInPath(BackupDir))
+                    {
+                        error = "обнаружен ReparsePoint в пути " + fileLabel;
+                        return false;
+                    }
+                    DirectorySecurity ds = Directory.GetAccessControl(BackupDir);
+                    if (!IsPrivilegedSid(ds.GetOwner(typeof(SecurityIdentifier))))
+                    {
+                        error = "владелец папки ProgramData\\DerrtyOptimizer не Administrators/SYSTEM";
+                        return false;
+                    }
+                    if (HasNonAdminWriteRules(ds))
+                    {
+                        error = "папка ProgramData\\DerrtyOptimizer доступна на запись обычным пользователям";
+                        return false;
+                    }
+                }
+
+                if (File.Exists(filePath))
+                {
+                    if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        error = "файл " + fileLabel + " является ссылкой (ReparsePoint)";
+                        return false;
+                    }
+                    FileSecurity fs = File.GetAccessControl(filePath);
+                    if (!IsPrivilegedSid(fs.GetOwner(typeof(SecurityIdentifier))))
+                    {
+                        error = "владелец файла " + fileLabel + " не Administrators/SYSTEM";
+                        return false;
+                    }
+                    if (HasNonAdminWriteRules(fs))
+                    {
+                        error = "файл " + fileLabel + " доступен на запись обычным пользователям";
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static bool CanRepairProtectedFileAcl(string filePath)
+        {
+            try
+            {
+                if (!Directory.Exists(BackupDir)) return false;
+                if (HasReparsePointInPath(BackupDir)) return false;
+                DirectorySecurity ds = Directory.GetAccessControl(BackupDir);
+                if (!IsPrivilegedSid(ds.GetOwner(typeof(SecurityIdentifier)))) return false;
+
+                if (File.Exists(filePath))
+                {
+                    if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0) return false;
+                    FileSecurity fs = File.GetAccessControl(filePath);
+                    if (!IsPrivilegedSid(fs.GetOwner(typeof(SecurityIdentifier)))) return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static bool TryRepairProtectedFileAcl(string filePath, string fileLabel, out string error)
+        {
+            error = "";
+            try
+            {
+                if (!CanRepairProtectedFileAcl(filePath))
+                {
+                    error = "починка возможна только при владельце Administrators/SYSTEM и без ReparsePoint";
+                    return false;
+                }
+
+                SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+
+                DirectorySecurity ds = new DirectorySecurity();
+                ds.SetOwner(admins);
+                ds.SetAccessRuleProtection(true, false);
+                ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                Directory.SetAccessControl(BackupDir, ds);
+
+                if (File.Exists(filePath))
+                {
+                    FileSecurity fs = new FileSecurity();
+                    fs.SetOwner(admins);
+                    fs.SetAccessRuleProtection(true, false);
+                    fs.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+                    fs.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+                    File.SetAccessControl(filePath, fs);
+                }
+
+                return ValidateProtectedFileSecurity(filePath, fileLabel, out error);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static bool EnsureProtectedStorageReadyWithPrompt(string filePath, string fileLabel, out string error)
+        {
+            error = "";
+            try
+            {
+                if (!Directory.Exists(BackupDir))
+                {
+                    if (HasReparsePointInPath(Path.GetDirectoryName(BackupDir)))
+                    {
+                        error = "обнаружен ReparsePoint в ProgramData";
+                        return false;
+                    }
+                    SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                    SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                    DirectorySecurity ds = new DirectorySecurity();
+                    ds.SetOwner(admins);
+                    ds.SetAccessRuleProtection(true, false);
+                    ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                    ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                    Directory.CreateDirectory(BackupDir, ds);
+                }
+
+                if (ValidateProtectedFileSecurity(filePath, fileLabel, out error))
+                {
+                    return true;
+                }
+
+                if (CanRepairProtectedFileAcl(filePath))
+                {
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  [!] " + error + ".", UiCore.SEM_WARN, true);
+                    UiCore.WriteLine("      Владелец \u2014 Администратор/SYSTEM, права ACL можно безопасно исправить.", UiCore.SEM_WARN, false);
+                    UiCore.WriteInlinePrompt("Починить права доступа (ACL) папки/файла " + fileLabel + " сейчас? [Y/N]: ");
+                    if (IsYesInput(Console.ReadLine()))
+                    {
+                        string repErr;
+                        if (TryRepairProtectedFileAcl(filePath, fileLabel, out repErr))
+                        {
+                            UiCore.WriteLine("  Права доступа (ACL) исправлены.", UiCore.SEM_OK, true);
+                            error = "";
+                            return true;
+                        }
+                        error = repErr;
+                    }
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static bool WriteProtectedFileAtomic(string filePath, List<string> lines, out string error)
+        {
+            error = "";
+            string tmpPath = null;
+            try
+            {
+                tmpPath = Path.Combine(BackupDir, "tmp_" + Path.GetRandomFileName() + ".dat");
+                using (FileStream fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (StreamWriter sw = new StreamWriter(fs, new UTF8Encoding(false)))
+                {
+                    for (int i = 0; i < lines.Count; i++) sw.WriteLine(lines[i]);
+                    sw.Flush();
+                    fs.Flush(true);
+                }
+
+                SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                FileSecurity fsec = new FileSecurity();
+                fsec.SetOwner(admins);
+                fsec.SetAccessRuleProtection(true, false);
+                fsec.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+                fsec.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+                File.SetAccessControl(tmpPath, fsec);
+
+                if (File.Exists(filePath))
+                {
+                    File.Replace(tmpPath, filePath, null, true);
+                }
+                else
+                {
+                    File.Move(tmpPath, filePath);
+                }
+                tmpPath = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tmpPath))
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
             }
         }
 
@@ -347,20 +580,54 @@ namespace DerrtyOptimizer
             }
         }
 
+        static bool RequiresSha256ForMetaVersion(string metaVersion)
+        {
+            if (string.IsNullOrEmpty(metaVersion)) return true;
+            string s = metaVersion.Trim();
+            if (!s.StartsWith("VERSION=", StringComparison.OrdinalIgnoreCase)) return true;
+
+            string verPart = s.Substring(8).Trim();
+            if (verPart.EndsWith("v", StringComparison.OrdinalIgnoreCase))
+            {
+                verPart = verPart.Substring(0, verPart.Length - 1).Trim();
+            }
+
+            string[] segs = verPart.Split('.');
+            if (segs.Length < 2 || segs.Length > 4) return true;
+
+            int major, minor;
+            if (!int.TryParse(segs[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out major) ||
+                !int.TryParse(segs[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out minor))
+            {
+                return true;
+            }
+            if (major < 0 || minor < 0) return true;
+
+            // Без SHA-256 допускаются только исторические бэкапы старее 0.7v (0.1v–0.6v).
+            // Для 0.7v, 0.8v, 0.9v, 1.0v, 1.1v, 1.2v и всех будущих версий SHA-256 обязателен.
+            if (major == 0 && minor >= 1 && minor <= 6) return false;
+            return true;
+        }
+
         static bool ValidateBackupFile(out string[] lines, out bool hasSha256, out string error)
+        {
+            return ValidateBackupFileAtPath(BackupPath, out lines, out hasSha256, out error);
+        }
+
+        static bool ValidateBackupFileAtPath(string filePath, out string[] lines, out bool hasSha256, out string error)
         {
             lines = null;
             hasSha256 = false;
             error = "";
             try
             {
-                if (!File.Exists(BackupPath))
+                if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
                 {
                     error = "файл бэкапа не найден";
                     return false;
                 }
 
-                lines = File.ReadAllLines(BackupPath, Encoding.UTF8);
+                lines = File.ReadAllLines(filePath, Encoding.UTF8);
                 int entries = 0;
                 int expectedCount = -1;
                 bool hasMeta = false;
@@ -425,11 +692,7 @@ namespace DerrtyOptimizer
                         return false;
                     }
                 }
-                else if (metaVersion.Equals("VERSION=" + APP_VERSION, StringComparison.OrdinalIgnoreCase) ||
-                         metaVersion.Equals("VERSION=1.0v", StringComparison.OrdinalIgnoreCase) ||
-                         metaVersion.Equals("VERSION=0.9v", StringComparison.OrdinalIgnoreCase) ||
-                         metaVersion.Equals("VERSION=0.8v", StringComparison.OrdinalIgnoreCase) ||
-                         metaVersion.Equals("VERSION=0.7v", StringComparison.OrdinalIgnoreCase))
+                else if (RequiresSha256ForMetaVersion(metaVersion))
                 {
                     error = "отсутствует контрольная сумма SHA-256";
                     return false;
@@ -453,19 +716,24 @@ namespace DerrtyOptimizer
 
         static bool EnsureBackupWithAclPrompt(out string error)
         {
-            return EnsureBackupWithAclPromptEx(null, out error);
+            return EnsureBackupWithAclPromptEx(null, null, out error);
         }
 
         static bool EnsureBackupWithAclPromptEx(string pendingMsiLine, out string error)
         {
-            if (EnsureBackupExistsEx(pendingMsiLine, out error)) return true;
+            return EnsureBackupWithAclPromptEx(pendingMsiLine, null, out error);
+        }
+
+        static bool EnsureBackupWithAclPromptEx(string pendingMsiLine, List<string> pendingRegLines, out string error)
+        {
+            if (EnsureBackupExistsEx(pendingMsiLine, pendingRegLines, out error)) return true;
 
             string secErr;
             if (!ValidateExistingBackupSecurity(out secErr) && CanRepairBackupAcl())
             {
                 UiCore.WriteEmptyLine();
                 UiCore.WriteLine("  [!] " + secErr + ".", UiCore.SEM_WARN, true);
-                UiCore.WriteLine("      Владелец — Администратор/SYSTEM, права ACL можно безопасно исправить.", UiCore.SEM_WARN, false);
+                UiCore.WriteLine("      Владелец \u2014 Администратор/SYSTEM, права ACL можно безопасно исправить.", UiCore.SEM_WARN, false);
                 UiCore.WriteInlinePrompt("Починить права доступа (ACL) папки бэкапа сейчас? [Y/N]: ");
                 if (IsYesInput(Console.ReadLine()))
                 {
@@ -473,7 +741,7 @@ namespace DerrtyOptimizer
                     if (TryRepairBackupAcl(out repErr))
                     {
                         UiCore.WriteLine("  Права доступа (ACL) исправлены.", UiCore.SEM_OK, true);
-                        return EnsureBackupExistsEx(pendingMsiLine, out error);
+                        return EnsureBackupExistsEx(pendingMsiLine, pendingRegLines, out error);
                     }
                     error = repErr;
                 }
@@ -483,10 +751,10 @@ namespace DerrtyOptimizer
 
         static bool EnsureBackupExists(out string error)
         {
-            return EnsureBackupExistsEx(null, out error);
+            return EnsureBackupExistsEx(null, null, out error);
         }
 
-        static bool EnsureBackupExistsEx(string pendingMsiLine, out string error)
+        static bool EnsureBackupExistsEx(string pendingMsiLine, List<string> pendingRegLines, out string error)
         {
             if (!EnsureBackupDirReady(out error)) return false;
 
@@ -498,10 +766,120 @@ namespace DerrtyOptimizer
                 {
                     return false;
                 }
-                return SaveOrMergeBackup(existingLines, hasSha256, pendingMsiLine, out error);
+                return SaveOrMergeBackup(existingLines, hasSha256, pendingMsiLine, pendingRegLines, out error);
             }
 
-            return SaveOrMergeBackup(null, false, pendingMsiLine, out error);
+            return SaveOrMergeBackup(null, false, pendingMsiLine, pendingRegLines, out error);
+        }
+
+        static bool HasInvalidBackupFieldChars(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return true;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '|' || c == '\r' || c == '\n' || c == '\0') return true;
+            }
+            return false;
+        }
+
+        static bool EnsureDynamicRegBackup(RegistryHive hive, string subKey, string valName, out string error)
+        {
+            List<RegSpec> single = new List<RegSpec>(1);
+            single.Add(new RegSpec(hive, subKey, valName));
+            return EnsureDynamicRegBackups(single, out error);
+        }
+
+        static bool EnsureDynamicRegBackups(List<RegSpec> specs, out string error)
+        {
+            error = "";
+            if (specs == null || specs.Count == 0) return true;
+
+            List<string> pendingRegLines = new List<string>(specs.Count);
+            HashSet<string> dedup = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < specs.Count; i++)
+            {
+                RegSpec rs = specs[i];
+                if (rs == null) continue;
+                if (rs.Hive != RegistryHive.LocalMachine && rs.Hive != RegistryHive.CurrentUser)
+                {
+                    error = "неподдерживаемый корень реестра";
+                    return false;
+                }
+                if (HasInvalidBackupFieldChars(rs.SubKey) || HasInvalidBackupFieldChars(rs.ValueName))
+                {
+                    error = "недопустимые символы в пути/имени параметра реестра";
+                    return false;
+                }
+                if (!IsAllowedRegSpec(rs.Hive, rs.SubKey, rs.ValueName))
+                {
+                    error = "параметр реестра не входит в белый список бэкапа (" + rs.ValueName + ")";
+                    return false;
+                }
+
+                string hiveTag = (rs.Hive == RegistryHive.LocalMachine) ? "HKLM" : "HKCU";
+                string key = hiveTag + "|" + rs.SubKey + "|" + rs.ValueName;
+                if (!dedup.Add(key)) continue;
+
+                string kindStr, valStr;
+                RegReadStatus st = TryReadRegTyped(rs.Hive, rs.SubKey, rs.ValueName, out kindStr, out valStr);
+                if (st == RegReadStatus.Found)
+                {
+                    pendingRegLines.Add(string.Format("REG|{0}|{1}|{2}|{3}|{4}", hiveTag, rs.SubKey, rs.ValueName, kindStr, valStr));
+                }
+                else if (st == RegReadStatus.NotFound)
+                {
+                    pendingRegLines.Add(string.Format("REG|{0}|{1}|{2}|ABSENT|", hiveTag, rs.SubKey, rs.ValueName));
+                }
+                else if (st == RegReadStatus.Unsupported)
+                {
+                    error = "нестандартный тип исходного значения реестра (" + rs.ValueName + ")";
+                    return false;
+                }
+                else
+                {
+                    error = "не удалось прочитать исходное значение реестра (" + rs.ValueName + ")";
+                    return false;
+                }
+            }
+
+            if (pendingRegLines.Count == 0) return true;
+            return EnsureBackupWithAclPromptEx(null, pendingRegLines, out error);
+        }
+
+        static bool TryGetBackedUpRegEntry(RegistryHive hive, string subKey, string valName, out string kindStr, out string valData)
+        {
+            kindStr = "";
+            valData = "";
+            if (hive != RegistryHive.LocalMachine && hive != RegistryHive.CurrentUser) return false;
+            if (string.IsNullOrEmpty(subKey) || string.IsNullOrEmpty(valName)) return false;
+
+            string secErr;
+            if (!ValidateExistingBackupSecurity(out secErr)) return false;
+
+            string[] lines;
+            bool hasSha;
+            string vErr;
+            if (!ValidateBackupFile(out lines, out hasSha, out vErr) || lines == null) return false;
+
+            string hiveTag = (hive == RegistryHive.LocalMachine) ? "HKLM" : "HKCU";
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string l = lines[i].Trim();
+                if (!l.StartsWith("REG|", StringComparison.Ordinal)) continue;
+                string[] parts = l.Split('|');
+                if (parts.Length != 6) continue;
+                if (parts[1].Equals(hiveTag, StringComparison.OrdinalIgnoreCase) &&
+                    parts[2].Equals(subKey, StringComparison.OrdinalIgnoreCase) &&
+                    parts[3].Equals(valName, StringComparison.OrdinalIgnoreCase))
+                {
+                    kindStr = parts[4];
+                    valData = parts[5];
+                    return true;
+                }
+            }
+            return false;
         }
 
         static bool EnsureMsiBackup(MsiDevice d, out string error)
@@ -572,7 +950,7 @@ namespace DerrtyOptimizer
             return true;
         }
 
-        static bool SaveOrMergeBackup(string[] existingLines, bool hadSha256, string pendingMsiLine, out string error)
+        static bool SaveOrMergeBackup(string[] existingLines, bool hadSha256, string pendingMsiLine, List<string> pendingRegLines, out string error)
         {
             error = "";
             string tmpPath = null;
@@ -725,6 +1103,26 @@ namespace DerrtyOptimizer
                     existingRegKeys.Add(key);
                     entryCount++;
                     modified = true;
+                }
+
+                if (pendingRegLines != null && pendingRegLines.Count > 0)
+                {
+                    for (int i = 0; i < pendingRegLines.Count; i++)
+                    {
+                        string regLine = pendingRegLines[i];
+                        if (string.IsNullOrEmpty(regLine)) continue;
+                        string[] rParts = regLine.Split('|');
+                        if (rParts.Length == 6 && rParts[0] == "REG" && (rParts[1] == "HKLM" || rParts[1] == "HKCU"))
+                        {
+                            string rKey = rParts[1] + "|" + rParts[2] + "|" + rParts[3];
+                            if (existingRegKeys.Add(rKey))
+                            {
+                                dataLines.Add(regLine);
+                                entryCount++;
+                                modified = true;
+                            }
+                        }
+                    }
                 }
 
                 if (!string.IsNullOrEmpty(pendingMsiLine))
@@ -901,6 +1299,7 @@ namespace DerrtyOptimizer
 
                         if (!IsAllowedRegSpec(hive, subKey, valName)) { errors++; continue; }
                         if (kindStr == "SKIP") continue;
+                        if (IsDynamicHardwareRegKey(hive, subKey) && !RegKeyExists(hive, subKey)) continue;
 
                         if (kindStr == "ABSENT")
                         {
@@ -1214,6 +1613,77 @@ namespace DerrtyOptimizer
             return false;
         }
 
+        static bool IsValidNicClassSubKey(string subKey)
+        {
+            if (string.IsNullOrEmpty(subKey)) return false;
+            string prefix = REG_NET_CLASS + @"\";
+            if (!subKey.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            string idx = subKey.Substring(prefix.Length);
+            if (idx.Length < 4 || idx.Length > 6) return false;
+            for (int i = 0; i < idx.Length; i++)
+            {
+                if (idx[i] < '0' || idx[i] > '9') return false;
+            }
+            return true;
+        }
+
+        static bool IsManagedNicParam(string valName)
+        {
+            if (string.IsNullOrEmpty(valName)) return false;
+            if (valName.Equals(NIC_PARAM_INT_MOD, StringComparison.OrdinalIgnoreCase)) return true;
+            for (int i = 0; i < ManagedNicPowerParams.Length; i++)
+            {
+                if (ManagedNicPowerParams[i].Equals(valName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        static bool IsValidTcpInterfaceSubKey(string subKey)
+        {
+            if (string.IsNullOrEmpty(subKey)) return false;
+            string prefix = REG_TCPIP_INTERFACES + @"\";
+            if (!subKey.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            string guidPart = subKey.Substring(prefix.Length);
+            if (guidPart.Length != 38 || guidPart[0] != '{' || guidPart[37] != '}') return false;
+            if (guidPart.IndexOf('\\') >= 0) return false;
+            Guid g;
+            return Guid.TryParse(guidPart, out g);
+        }
+
+        static bool IsManagedTcpParam(string valName)
+        {
+            if (string.IsNullOrEmpty(valName)) return false;
+            return valName.Equals("TcpAckFrequency", StringComparison.OrdinalIgnoreCase) ||
+                   valName.Equals("TCPNoDelay", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool IsValidFsoExeValueName(string valName)
+        {
+            if (string.IsNullOrEmpty(valName) || valName.Length < 8 || valName.Length > 320) return false;
+            if (HasInvalidBackupFieldChars(valName)) return false;
+            char drive = valName[0];
+            bool isAsciiLetter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+            if (!isAsciiLetter || valName[1] != ':' || valName[2] != '\\') return false;
+            if (!valName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            if (valName.IndexOf(@"\..\", StringComparison.Ordinal) >= 0) return false;
+            for (int i = 3; i < valName.Length; i++)
+            {
+                char c = valName[i];
+                if (c < 32 || c == '<' || c == '>' || c == '"' || c == '/' || c == '*' || c == '?' || c == ':')
+                    return false;
+            }
+            int lastSlash = valName.LastIndexOf('\\');
+            if (lastSlash < 2 || valName.Length - lastSlash - 1 <= 4) return false;
+            return true;
+        }
+
+        static bool IsDynamicHardwareRegKey(RegistryHive hive, string subKey)
+        {
+            if (hive != RegistryHive.LocalMachine) return false;
+            return IsValidNicClassSubKey(subKey) || IsValidTcpInterfaceSubKey(subKey);
+        }
+
         static bool IsAllowedRegSpec(RegistryHive hive, string subKey, string valName)
         {
             for (int i = 0; i < ManagedRegSpecs.Length; i++)
@@ -1221,6 +1691,20 @@ namespace DerrtyOptimizer
                 if (ManagedRegSpecs[i].Hive == hive &&
                     ManagedRegSpecs[i].SubKey.Equals(subKey, StringComparison.OrdinalIgnoreCase) &&
                     ManagedRegSpecs[i].ValueName.Equals(valName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            if (hive == RegistryHive.LocalMachine)
+            {
+                if (IsValidNicClassSubKey(subKey) && IsManagedNicParam(valName)) return true;
+                if (IsValidTcpInterfaceSubKey(subKey) && IsManagedTcpParam(valName)) return true;
+            }
+            else if (hive == RegistryHive.CurrentUser)
+            {
+                if (subKey != null &&
+                    subKey.Equals(REG_APPCOMPAT_LAYERS, StringComparison.OrdinalIgnoreCase) &&
+                    IsValidFsoExeValueName(valName))
                 {
                     return true;
                 }

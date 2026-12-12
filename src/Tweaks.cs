@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -8,6 +9,7 @@ using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -60,6 +62,75 @@ namespace DerrtyOptimizer
         public bool AffinityMaskUnsupported;
         public bool IsCritical;
         public bool IsStorageCritical;
+    }
+
+    class NicAdapterInfo
+    {
+        public int Index;
+        public string Name;
+        public string Description;
+        public string Id;
+        public bool IsWifi;
+        public long SpeedBps;
+        public string DriverSubKey;
+        public string DriverIdx;
+        public string TcpInterfaceSubKey;
+    }
+
+    class NicParamState
+    {
+        public string ParamName;
+        public string ShortDesc;
+        public bool NdiExists;
+        public bool HasEnum;
+        public bool SupportsZero;
+        public bool SupportsOne;
+        public bool HasRegValue;
+        public string RawValue;
+        public string DefaultValue;
+    }
+
+    class TcpNagleState
+    {
+        public bool BranchExists;
+        public bool HasAckFreq;
+        public int AckFreq;
+        public bool HasNoDelay;
+        public int NoDelay;
+    }
+
+    class WatchdogConfig
+    {
+        public bool SkipCore0;
+        public List<string> Games;
+
+        public WatchdogConfig()
+        {
+            SkipCore0 = false;
+            Games = new List<string>();
+        }
+    }
+
+    class WatchdogRow
+    {
+        public string GameName;
+        public int Pid;
+        public bool IsRunning;
+        public string PriorityText;
+        public string CoresText;
+        public string RamText;
+        public string StatusText;
+        public Rgb StatusColor;
+    }
+
+    class RunningGameTarget
+    {
+        public int Index;
+        public string ProcessName;
+        public int Pid;
+        public string ExePath;
+        public bool PathAccessDenied;
+        public bool FsoDisabled;
     }
 
     partial class Program
@@ -692,8 +763,908 @@ namespace DerrtyOptimizer
             }
         }
 
-        // ==================== [6] СЕТЬ И ПИНГ ====================
-        static void MenuNetworkCheck()
+        // ==================== [6] СЕТЬ, ПИНГ, DNS И ТЮНИНГ NIC / TCP ====================
+        static readonly string[] VirtualNicMarkers = new string[]
+        {
+            "loopback", "tunnel", "vethernet", "hyper-v", "vpn", "wireguard",
+            "virtual", "vmware", "virtualbox", "radmin", "zerotier",
+            "hamachi", "tailscale", "bluetooth", "wintun", "tap-windows",
+            "wan miniport", "km-test", "npcap"
+        };
+
+        static readonly Regex TapTunTokenRegex = new Regex(@"(?<![A-Za-z0-9])(tap|tun)\d*(?![A-Za-z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static readonly string[] NicPowerParamDescs = new string[]
+        {
+            "Energy-Efficient Ethernet",
+            "Анонсирование EEE",
+            "Расширенный режим EEE",
+            "Green Ethernet",
+            "Giga Lite (снижение линка)",
+            "Режим энергосбережения"
+        };
+
+        static bool IsPhysicalCandidateNic(NetworkInterface nic)
+        {
+            if (nic == null) return false;
+            if (nic.OperationalStatus != OperationalStatus.Up) return false;
+
+            NetworkInterfaceType t = nic.NetworkInterfaceType;
+            bool allowedType =
+                t == NetworkInterfaceType.Ethernet ||
+                t == NetworkInterfaceType.GigabitEthernet ||
+                t == NetworkInterfaceType.FastEthernetT ||
+                t == NetworkInterfaceType.FastEthernetFx ||
+                t == NetworkInterfaceType.Ethernet3Megabit ||
+                t == NetworkInterfaceType.Wireless80211;
+            if (!allowedType) return false;
+
+            string combined = ((nic.Name ?? "") + " " + (nic.Description ?? "")).ToLowerInvariant();
+            for (int i = 0; i < VirtualNicMarkers.Length; i++)
+            {
+                if (combined.IndexOf(VirtualNicMarkers[i], StringComparison.Ordinal) >= 0)
+                    return false;
+            }
+            if (TapTunTokenRegex.IsMatch(combined))
+                return false;
+
+            string id = (nic.Id ?? "").Trim();
+            Guid g;
+            if (id.Length != 38 || id[0] != '{' || id[37] != '}' || !Guid.TryParse(id, out g))
+                return false;
+
+            return true;
+        }
+
+        static string FormatLinkSpeed(long bps)
+        {
+            if (bps <= 0) return "Н/Д";
+            if (bps >= 1000000000L)
+            {
+                double gbps = bps / 1000000000.0;
+                return string.Format(CultureInfo.InvariantCulture, "{0:0.##} Гбит/с", gbps);
+            }
+            if (bps >= 1000000L)
+            {
+                return string.Format(CultureInfo.InvariantCulture, "{0} Мбит/с", bps / 1000000L);
+            }
+            return string.Format(CultureInfo.InvariantCulture, "{0} Кбит/с", bps / 1000L);
+        }
+
+        static bool TryFindNicDriverKey(string nicId, out string driverSubKey, out string driverIdx)
+        {
+            driverSubKey = null;
+            driverIdx = "";
+            if (string.IsNullOrEmpty(nicId)) return false;
+
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey clsKey = root.OpenSubKey(REG_NET_CLASS))
+                {
+                    if (clsKey == null) return false;
+                    string[] subNames = clsKey.GetSubKeyNames();
+                    Array.Sort(subNames, StringComparer.OrdinalIgnoreCase);
+
+                    for (int i = 0; i < subNames.Length; i++)
+                    {
+                        string sub = subNames[i];
+                        if (sub.Length < 4 || sub.Length > 6) continue;
+                        bool allDigits = true;
+                        for (int c = 0; c < sub.Length; c++)
+                        {
+                            if (sub[c] < '0' || sub[c] > '9') { allDigits = false; break; }
+                        }
+                        if (!allDigits) continue;
+
+                        try
+                        {
+                            using (RegistryKey instKey = clsKey.OpenSubKey(sub))
+                            {
+                                if (instKey == null) continue;
+                                object cfgObj = instKey.GetValue("NetCfgInstanceId", null);
+                                if (cfgObj == null) continue;
+                                string cfgId = cfgObj.ToString().Trim();
+                                if (cfgId.Equals(nicId.Trim(), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    driverSubKey = REG_NET_CLASS + @"\" + sub;
+                                    driverIdx = sub;
+                                    return true;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        static List<NicAdapterInfo> DiscoverPhysicalNics()
+        {
+            List<NicAdapterInfo> list = new List<NicAdapterInfo>();
+            NetworkInterface[] all;
+            try
+            {
+                all = NetworkInterface.GetAllNetworkInterfaces();
+            }
+            catch
+            {
+                return list;
+            }
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                NetworkInterface nic = all[i];
+                if (!IsPhysicalCandidateNic(nic)) continue;
+
+                NicAdapterInfo info = new NicAdapterInfo();
+                info.Name = (nic.Name ?? "").Trim();
+                info.Description = (nic.Description ?? "").Trim();
+                info.Id = (nic.Id ?? "").Trim();
+                info.IsWifi = (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211);
+                info.SpeedBps = nic.Speed;
+                info.TcpInterfaceSubKey = REG_TCPIP_INTERFACES + @"\" + info.Id;
+
+                string drvKey, drvIdx;
+                if (TryFindNicDriverKey(info.Id, out drvKey, out drvIdx))
+                {
+                    info.DriverSubKey = drvKey;
+                    info.DriverIdx = drvIdx;
+                }
+                else
+                {
+                    info.DriverSubKey = null;
+                    info.DriverIdx = "";
+                }
+
+                list.Add(info);
+            }
+
+            list.Sort(delegate(NicAdapterInfo a, NicAdapterInfo b)
+            {
+                if (a.IsWifi != b.IsWifi) return a.IsWifi ? 1 : -1;
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            });
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                list[i].Index = i + 1;
+            }
+            return list;
+        }
+
+        static NicParamState ReadNicParamState(string driverSubKey, string paramName, string shortDesc)
+        {
+            NicParamState st = new NicParamState();
+            st.ParamName = paramName;
+            st.ShortDesc = shortDesc;
+            st.NdiExists = false;
+            st.HasEnum = false;
+            st.SupportsZero = false;
+            st.SupportsOne = false;
+            st.HasRegValue = false;
+            st.RawValue = "";
+            st.DefaultValue = "";
+
+            if (string.IsNullOrEmpty(driverSubKey)) return st;
+
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey drvKey = root.OpenSubKey(driverSubKey))
+                {
+                    if (drvKey == null) return st;
+
+                    using (RegistryKey paramKey = drvKey.OpenSubKey(@"Ndi\params\" + paramName))
+                    {
+                        if (paramKey == null) return st;
+                        st.NdiExists = true;
+
+                        object defObj = paramKey.GetValue("default", null);
+                        if (defObj != null) st.DefaultValue = defObj.ToString().Trim();
+
+                        string pType = (paramKey.GetValue("type", "") ?? "").ToString().Trim().ToLowerInvariant();
+
+                        using (RegistryKey enumKey = paramKey.OpenSubKey("enum"))
+                        {
+                            if (enumKey != null)
+                            {
+                                st.HasEnum = true;
+                                st.SupportsZero = (enumKey.GetValue("0", null) != null);
+                                st.SupportsOne = (enumKey.GetValue("1", null) != null);
+                            }
+                            else
+                            {
+                                st.HasEnum = false;
+                                if (pType == "enum")
+                                {
+                                    st.SupportsZero = false;
+                                    st.SupportsOne = false;
+                                }
+                                else
+                                {
+                                    int minVal = int.MinValue;
+                                    int maxVal = int.MaxValue;
+                                    object minObj = paramKey.GetValue("min", null);
+                                    object maxObj = paramKey.GetValue("max", null);
+                                    if (minObj != null) int.TryParse(minObj.ToString().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out minVal);
+                                    if (maxObj != null) int.TryParse(maxObj.ToString().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out maxVal);
+                                    st.SupportsZero = (0 >= minVal && 0 <= maxVal);
+                                    st.SupportsOne = (1 >= minVal && 1 <= maxVal);
+                                }
+                            }
+                        }
+                    }
+
+                    object curObj = drvKey.GetValue(paramName, null);
+                    if (curObj != null)
+                    {
+                        st.HasRegValue = true;
+                        st.RawValue = curObj.ToString().Trim();
+                    }
+                }
+            }
+            catch { }
+
+            return st;
+        }
+
+        static TcpNagleState ReadTcpNagleState(string tcpSubKey)
+        {
+            TcpNagleState st = new TcpNagleState();
+            if (string.IsNullOrEmpty(tcpSubKey)) return st;
+
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey k = root.OpenSubKey(tcpSubKey))
+                {
+                    if (k == null) return st;
+                    st.BranchExists = true;
+
+                    object ackObj = k.GetValue("TcpAckFrequency", null);
+                    if (ackObj != null)
+                    {
+                        try
+                        {
+                            st.AckFreq = Convert.ToInt32(ackObj);
+                            st.HasAckFreq = true;
+                        }
+                        catch { }
+                    }
+
+                    object ndObj = k.GetValue("TCPNoDelay", null);
+                    if (ndObj != null)
+                    {
+                        try
+                        {
+                            st.NoDelay = Convert.ToInt32(ndObj);
+                            st.HasNoDelay = true;
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+
+            return st;
+        }
+
+        static int WriteNicParamString(string driverSubKey, string paramName, string val, out string err)
+        {
+            err = "";
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey k = root.OpenSubKey(driverSubKey, true))
+                {
+                    if (k == null) return 3;
+                    k.SetValue(paramName, val, RegistryValueKind.String);
+                    return 0;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return 1;
+            }
+            catch (SecurityException)
+            {
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+                return 2;
+            }
+        }
+
+        static int WriteTcpDword(string tcpSubKey, string paramName, int val, out string err)
+        {
+            err = "";
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey k = root.OpenSubKey(tcpSubKey, true))
+                {
+                    if (k == null) return 3;
+                    k.SetValue(paramName, val, RegistryValueKind.DWord);
+                    return 0;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return 1;
+            }
+            catch (SecurityException)
+            {
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+                return 2;
+            }
+        }
+
+        static int DeleteTcpValue(string tcpSubKey, string paramName, out string err)
+        {
+            err = "";
+            try
+            {
+                using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                using (RegistryKey k = root.OpenSubKey(tcpSubKey, true))
+                {
+                    if (k == null) return 3;
+                    k.DeleteValue(paramName, false);
+                    return 0;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return 1;
+            }
+            catch (SecurityException)
+            {
+                return 1;
+            }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+                return 2;
+            }
+        }
+
+        static void AddNicResult(List<string> resultRows, Rgb color, string plainText)
+        {
+            resultRows.Add("  " + UiCore.Fg(color) + UiCore.TruncatePlain(plainText, 78));
+        }
+
+        static NicAdapterInfo SelectPhysicalNic(List<NicAdapterInfo> adapters)
+        {
+            if (adapters == null || adapters.Count == 0) return null;
+            if (adapters.Count == 1) return adapters[0];
+
+            while (true)
+            {
+                UiTheme theme = UiCore.CurrentTheme;
+                StringBuilder sb = new StringBuilder(3072);
+                UiCore.BeginFrame(sb, 3, false);
+
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                UiCore.AppendPanelRow(sb, theme,
+                    "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБОР АКТИВНОГО ФИЗИЧЕСКОГО СЕТЕВОГО АДАПТЕРА" + UiCore.Normal());
+                UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад", theme.Name);
+                sb.Append(UiCore.CanvasEol());
+
+                List<string> rows = new List<string>();
+                rows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                    PadFixed("#", 4) + " " +
+                    PadFixed("Тип", 8) + " " +
+                    PadFixed("Адаптер", 28) + " " +
+                    PadFixed("Скорость", 12) + " " +
+                    "Описание");
+
+                for (int i = 0; i < adapters.Count; i++)
+                {
+                    NicAdapterInfo a = adapters[i];
+                    string idxStr = string.Format("[{0}]", a.Index);
+                    string typeStr = a.IsWifi ? "Wi-Fi" : "Ethernet";
+                    Rgb typeCol = a.IsWifi ? UiCore.SEM_WARN : UiCore.SEM_OK;
+                    rows.Add(
+                        "  " + UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(idxStr, 4) + UiCore.Normal() +
+                        " " + UiCore.Fg(typeCol) + PadFixed(typeStr, 8) +
+                        " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(UiCore.TruncatePlain(a.Name, 28), 28) +
+                        " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(FormatLinkSpeed(a.SpeedBps), 12) +
+                        " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(a.Description, 23));
+                }
+
+                UiCore.DrawStandaloneCard(sb, "АКТИВНЫЕ ФИЗИЧЕСКИЕ АДАПТЕРЫ (Up)", rows, theme.Accent);
+                UiCore.FlushFrame(sb);
+
+                UiCore.WritePrompt(string.Format("Выберите адаптер [1-{0}] | 0 / Esc \u2014 назад", adapters.Count));
+                bool escaped;
+                string raw = ReadLineOrEsc(out escaped);
+                if (escaped || raw == null) return null;
+                string trim = raw.Trim();
+                if (trim == "0" || trim.Length == 0) return null;
+
+                int num;
+                if (int.TryParse(trim, NumberStyles.Integer, CultureInfo.InvariantCulture, out num) &&
+                    num >= 1 && num <= adapters.Count)
+                {
+                    return adapters[num - 1];
+                }
+            }
+        }
+
+        static void ApplyNicGroupAPreset(NicAdapterInfo nic, List<NicParamState> groupA, List<string> resultRows, ref bool reconnectNote)
+        {
+            if (string.IsNullOrEmpty(nic.DriverSubKey))
+            {
+                AddNicResult(resultRows, UiCore.SEM_ERR, "[НЕТ ВЕТКИ] Ветка драйвера адаптера в реестре не найдена.");
+                return;
+            }
+
+            List<NicParamState> supported = new List<NicParamState>();
+            List<NicParamState> toChange = new List<NicParamState>();
+            for (int i = 0; i < groupA.Count; i++)
+            {
+                NicParamState p = groupA[i];
+                if (!p.NdiExists || !p.SupportsZero) continue;
+                supported.Add(p);
+                if (!(p.HasRegValue && p.RawValue == "0"))
+                {
+                    toChange.Add(p);
+                }
+            }
+
+            if (supported.Count == 0)
+            {
+                AddNicResult(resultRows, UiCore.TEXT_SECONDARY,
+                    "[НЕТ ПОДД.] Драйвер не предоставляет параметров энергосбережения Группы A.");
+                return;
+            }
+
+            if (toChange.Count == 0)
+            {
+                AddNicResult(resultRows, UiCore.SEM_OK,
+                    "Все поддерживаемые параметры энергосбережения NIC (" + supported.Count + ") уже отключены (\"0\").");
+                return;
+            }
+
+            List<RegSpec> specs = new List<RegSpec>(toChange.Count);
+            for (int i = 0; i < toChange.Count; i++)
+            {
+                specs.Add(new RegSpec(RegistryHive.LocalMachine, nic.DriverSubKey, toChange[i].ParamName));
+            }
+
+            string bErr;
+            if (!EnsureDynamicRegBackups(specs, out bErr))
+            {
+                AddNicResult(resultRows, UiCore.SEM_ERR, "[БЭКАП] " + bErr + " \u2014 изменение отменено");
+                return;
+            }
+
+            int okCount = 0;
+            for (int i = 0; i < toChange.Count; i++)
+            {
+                string wErr;
+                int rc = WriteNicParamString(nic.DriverSubKey, toChange[i].ParamName, "0", out wErr);
+                if (rc == 0)
+                {
+                    okCount++;
+                    AddNicResult(resultRows, UiCore.SEM_OK,
+                        "[OK] " + toChange[i].ParamName + " " + UiCore.CH_ARROW + " \"0\" (REG_SZ)");
+                }
+                else if (rc == 1)
+                {
+                    AddNicResult(resultRows, UiCore.SEM_WARN,
+                        "[НЕТ ПРАВ] " + toChange[i].ParamName + ": доступ к ветке драйвера запрещён");
+                }
+                else
+                {
+                    AddNicResult(resultRows, UiCore.SEM_ERR,
+                        "[ОШИБКА] " + toChange[i].ParamName + ": " + wErr);
+                }
+            }
+
+            if (okCount > 0)
+            {
+                reconnectNote = true;
+            }
+        }
+
+        static void ToggleNicInterruptModeration(NicAdapterInfo nic, NicParamState intMod, List<string> resultRows, ref bool reconnectNote)
+        {
+            if (string.IsNullOrEmpty(nic.DriverSubKey))
+            {
+                AddNicResult(resultRows, UiCore.SEM_ERR, "[НЕТ ВЕТКИ] Ветка драйвера адаптера в реестре не найдена.");
+                return;
+            }
+            if (!intMod.NdiExists)
+            {
+                AddNicResult(resultRows, UiCore.TEXT_SECONDARY,
+                    "[НЕТ ПОДД.] Параметр *InterruptModeration отсутствует в Ndi\\params драйвера.");
+                return;
+            }
+
+            bool isCurrentlyOff = (intMod.HasRegValue && intMod.RawValue == "0") ||
+                                  (!intMod.HasRegValue && intMod.DefaultValue == "0");
+            string targetVal = isCurrentlyOff ? "1" : "0";
+
+            if ((targetVal == "0" && !intMod.SupportsZero) || (targetVal == "1" && !intMod.SupportsOne))
+            {
+                AddNicResult(resultRows, UiCore.SEM_WARN,
+                    "[НЕ ПОДД.] Значение \"" + targetVal + "\" отсутствует в enum параметра *InterruptModeration.");
+                return;
+            }
+
+            if (nic.IsWifi && targetVal == "0")
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  [!] ВНИМАНИЕ: Выбран Wi-Fi адаптер (\u00AB" + UiCore.TruncatePlain(nic.Name, 36) + "\u00BB).", UiCore.SEM_WARN, true);
+                UiCore.WriteLine("      Отключать модерацию на Wi-Fi не рекомендуется (рост нагрузки ЦП/джиттера).", UiCore.SEM_WARN, false);
+                UiCore.WriteInlinePrompt("Всё равно отключить *InterruptModeration на Wi-Fi? [Y/Д \u2014 да, N \u2014 отмена]: ");
+                bool confEsc;
+                string confRaw = ReadLineOrEsc(out confEsc);
+                if (confEsc || !IsYesInput(confRaw))
+                {
+                    AddNicResult(resultRows, UiCore.SEM_WARN, "Отменено: *InterruptModeration на Wi-Fi не изменялся.");
+                    return;
+                }
+            }
+
+            string bErr;
+            if (!EnsureDynamicRegBackup(RegistryHive.LocalMachine, nic.DriverSubKey, NIC_PARAM_INT_MOD, out bErr))
+            {
+                AddNicResult(resultRows, UiCore.SEM_ERR, "[БЭКАП] " + bErr + " \u2014 изменение отменено");
+                return;
+            }
+
+            string wErr;
+            int rc = WriteNicParamString(nic.DriverSubKey, NIC_PARAM_INT_MOD, targetVal, out wErr);
+            if (rc == 0)
+            {
+                string lbl = (targetVal == "0") ? "[ВЫКЛ (\"0\")]" : "[ВКЛ (\"1\")]";
+                AddNicResult(resultRows, UiCore.SEM_OK,
+                    "[OK] *InterruptModeration " + UiCore.CH_ARROW + " " + lbl);
+                reconnectNote = true;
+            }
+            else if (rc == 1)
+            {
+                AddNicResult(resultRows, UiCore.SEM_WARN,
+                    "[НЕТ ПРАВ] *InterruptModeration: доступ к ветке драйвера запрещён");
+            }
+            else
+            {
+                AddNicResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] *InterruptModeration: " + wErr);
+            }
+        }
+
+        static void ToggleTcpNagle(NicAdapterInfo nic, TcpNagleState tcp, List<string> resultRows, ref bool reconnectNote)
+        {
+            if (!tcp.BranchExists)
+            {
+                AddNicResult(resultRows, UiCore.SEM_ERR,
+                    "[НЕТ ВЕТКИ] Ветка Tcpip\\Parameters\\Interfaces\\" + nic.Id + " не найдена.");
+                return;
+            }
+
+            List<RegSpec> specs = new List<RegSpec>(2);
+            specs.Add(new RegSpec(RegistryHive.LocalMachine, nic.TcpInterfaceSubKey, "TcpAckFrequency"));
+            specs.Add(new RegSpec(RegistryHive.LocalMachine, nic.TcpInterfaceSubKey, "TCPNoDelay"));
+
+            string bErr;
+            if (!EnsureDynamicRegBackups(specs, out bErr))
+            {
+                AddNicResult(resultRows, UiCore.SEM_ERR, "[БЭКАП] " + bErr + " \u2014 изменение отменено");
+                return;
+            }
+
+            bool isOptimized = tcp.HasAckFreq && tcp.AckFreq == 1 && tcp.HasNoDelay && tcp.NoDelay == 1;
+            if (!isOptimized)
+            {
+                string err1, err2;
+                int rc1 = WriteTcpDword(nic.TcpInterfaceSubKey, "TcpAckFrequency", 1, out err1);
+                int rc2 = WriteTcpDword(nic.TcpInterfaceSubKey, "TCPNoDelay", 1, out err2);
+
+                if (rc1 == 0 && rc2 == 0)
+                {
+                    AddNicResult(resultRows, UiCore.SEM_OK,
+                        "[OK] Алгоритм Нейгла отключён: TcpAckFrequency=1, TCPNoDelay=1 (REG_DWORD)");
+                    reconnectNote = true;
+                }
+                else if (rc1 == 1 || rc2 == 1)
+                {
+                    AddNicResult(resultRows, UiCore.SEM_WARN,
+                        "[НЕТ ПРАВ] Доступ к ветке Tcpip\\Parameters\\Interfaces запрещён");
+                }
+                else
+                {
+                    AddNicResult(resultRows, UiCore.SEM_ERR,
+                        "[ОШИБКА] TCP Nagle: " + (err1.Length > 0 ? err1 : err2));
+                }
+                return;
+            }
+
+            string[] paramNames = new string[] { "TcpAckFrequency", "TCPNoDelay" };
+            int okCount = 0;
+            bool hadAccessDenied = false;
+            string lastErr = "";
+
+            for (int i = 0; i < paramNames.Length; i++)
+            {
+                string pName = paramNames[i];
+                string bKind, bData;
+                int rc;
+                string wErr;
+
+                int origDw;
+                if (TryGetBackedUpRegEntry(RegistryHive.LocalMachine, nic.TcpInterfaceSubKey, pName, out bKind, out bData) &&
+                    bKind == "DWord" &&
+                    int.TryParse(bData, NumberStyles.Integer, CultureInfo.InvariantCulture, out origDw) &&
+                    origDw != 1)
+                {
+                    rc = WriteTcpDword(nic.TcpInterfaceSubKey, pName, origDw, out wErr);
+                }
+                else
+                {
+                    rc = DeleteTcpValue(nic.TcpInterfaceSubKey, pName, out wErr);
+                }
+
+                if (rc == 0) okCount++;
+                else if (rc == 1) hadAccessDenied = true;
+                else lastErr = wErr;
+            }
+
+            if (okCount == 2)
+            {
+                AddNicResult(resultRows, UiCore.SEM_OK,
+                    "[OK] Параметры Нейгла (TcpAckFrequency / TCPNoDelay) сброшены к исходным.");
+                reconnectNote = true;
+            }
+            else if (hadAccessDenied)
+            {
+                AddNicResult(resultRows, UiCore.SEM_WARN,
+                    "[НЕТ ПРАВ] Доступ к ветке Tcpip\\Parameters\\Interfaces запрещён");
+            }
+            else
+            {
+                AddNicResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] Сброс TCP Nagle: " + lastErr);
+            }
+        }
+
+        static void MenuNicAndTcpTuning()
+        {
+            List<NicAdapterInfo> adapters = DiscoverPhysicalNics();
+            if (adapters.Count == 0)
+            {
+                UiCore.BeginScreen("ТЮНИНГ СЕТЕВОГО АДАПТЕРА (NIC + TCP)");
+                UiCore.WriteLine("  [!] Активных физических адаптеров (Ethernet / Wi-Fi, статус Up) не найдено.", UiCore.SEM_WARN, true);
+                UiCore.WriteLine("      Виртуальные, VPN и туннельные интерфейсы автоматически исключены.", UiCore.TEXT_SECONDARY, false);
+                Pause();
+                return;
+            }
+
+            NicAdapterInfo selected = (adapters.Count == 1) ? adapters[0] : SelectPhysicalNic(adapters);
+            if (selected == null) return;
+
+            List<string> resultRows = new List<string>();
+            bool reconnectNote = false;
+
+            while (true)
+            {
+                List<NicParamState> groupA = new List<NicParamState>(ManagedNicPowerParams.Length);
+                for (int i = 0; i < ManagedNicPowerParams.Length; i++)
+                {
+                    groupA.Add(ReadNicParamState(selected.DriverSubKey, ManagedNicPowerParams[i], NicPowerParamDescs[i]));
+                }
+                NicParamState intMod = ReadNicParamState(selected.DriverSubKey, NIC_PARAM_INT_MOD, "Модерация прерываний");
+                TcpNagleState tcp = ReadTcpNagleState(selected.TcpInterfaceSubKey);
+
+                UiTheme theme = UiCore.CurrentTheme;
+                StringBuilder sb = new StringBuilder(6144);
+                UiCore.BeginFrame(sb, 5, false);
+
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                UiCore.AppendPanelRow(sb, theme,
+                    "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ТЮНИНГ СЕТЕВОГО АДАПТЕРА (NIC ADVANCED + TCP NAGLE)" + UiCore.Normal());
+
+                string typeLabel = selected.IsWifi ? "Wi-Fi" : "Ethernet";
+                string nicLine1 = string.Format("  {0} ({1})  \u2022  {2}  \u2022  {3}",
+                    UiCore.TruncatePlain(selected.Name, 22),
+                    typeLabel,
+                    FormatLinkSpeed(selected.SpeedBps),
+                    UiCore.TruncatePlain(selected.Description, 30));
+                UiCore.AppendPanelRow(sb, theme, UiCore.Fg(UiCore.TEXT_PRIMARY) + UiCore.TruncatePlain(nicLine1, 80));
+
+                string drvTag = !string.IsNullOrEmpty(selected.DriverIdx) ? ("Class\\" + selected.DriverIdx) : "драйвер не найден";
+                string nicLine2 = string.Format("  GUID: {0}  \u2022  Ветка: {1}", selected.Id, drvTag);
+                UiCore.AppendPanelRow(sb, theme, UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(nicLine2, 80));
+
+                UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад в меню [6]", typeLabel);
+                sb.Append(UiCore.CanvasEol());
+
+                // Карточка Группы A: энергосбережение NIC
+                List<string> rowsA = new List<string>();
+                rowsA.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                    PadFixed("Параметр (Ndi\\params)", 22) + " " +
+                    PadFixed("Описание", 27) + " " +
+                    PadFixed("Текущ.", 10) + " " +
+                    "Статус");
+
+                for (int i = 0; i < groupA.Count; i++)
+                {
+                    NicParamState p = groupA[i];
+                    string curDisp;
+                    string stDisp;
+                    Rgb stCol;
+                    Rgb nameCol = p.NdiExists ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
+
+                    if (!p.NdiExists)
+                    {
+                        curDisp = "\u2014";
+                        stDisp = "[НЕТ В ДР.]";
+                        stCol = UiCore.TEXT_DIM;
+                    }
+                    else if (!p.SupportsZero)
+                    {
+                        curDisp = p.HasRegValue ? p.RawValue : (p.DefaultValue.Length > 0 ? ("def:" + p.DefaultValue) : "\u2014");
+                        stDisp = "[НЕ ПОДД. 0]";
+                        stCol = UiCore.SEM_WARN;
+                    }
+                    else if (p.HasRegValue && p.RawValue == "0")
+                    {
+                        curDisp = "\"0\"";
+                        stDisp = "[ВЫКЛ (ОК)]";
+                        stCol = UiCore.SEM_OK;
+                    }
+                    else
+                    {
+                        curDisp = p.HasRegValue ? ("\"" + p.RawValue + "\"") : (p.DefaultValue.Length > 0 ? ("def:" + p.DefaultValue) : "по умолч.");
+                        stDisp = "[ВКЛ / АВТО]";
+                        stCol = UiCore.SEM_WARN;
+                    }
+
+                    rowsA.Add(
+                        "  " + UiCore.Fg(nameCol) + PadFixed(UiCore.TruncatePlain(p.ParamName, 22), 22) +
+                        " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(UiCore.TruncatePlain(p.ShortDesc, 27), 27) +
+                        " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(UiCore.TruncatePlain(curDisp, 10), 10) +
+                        " " + UiCore.Bold() + UiCore.Fg(stCol) + PadFixed(stDisp, 14) + UiCore.Normal());
+                }
+                UiCore.DrawStandaloneCard(sb, "ГРУППА A: ЭНЕРГОСБЕРЕЖЕНИЕ NIC (БЕЗОПАСНЫЙ ПРЕСЕТ)", rowsA, theme.Accent);
+                sb.Append(UiCore.CanvasEol());
+
+                // Карточка Группы B (Interrupt Moderation) и TCP Nagle
+                List<string> rowsB = new List<string>();
+                string imStatus;
+                Rgb imCol;
+                if (!intMod.NdiExists)
+                {
+                    imStatus = "[НЕТ В ДРАЙВЕРЕ]";
+                    imCol = UiCore.TEXT_DIM;
+                }
+                else if (intMod.HasRegValue && intMod.RawValue == "0")
+                {
+                    imStatus = "[ВЫКЛ (\"0\")]";
+                    imCol = selected.IsWifi ? UiCore.SEM_WARN : UiCore.SEM_OK;
+                }
+                else if ((intMod.HasRegValue && intMod.RawValue == "1") || (!intMod.HasRegValue && intMod.DefaultValue == "1"))
+                {
+                    imStatus = "[ВКЛ (\"1\")]";
+                    imCol = UiCore.TEXT_PRIMARY;
+                }
+                else
+                {
+                    imStatus = intMod.HasRegValue ? ("[\"" + intMod.RawValue + "\"]") : "[ПО УМОЛЧ.]";
+                    imCol = UiCore.TEXT_SECONDARY;
+                }
+                string wifiNote = selected.IsWifi ? ("  " + UiCore.Fg(UiCore.SEM_WARN) + "(Wi-Fi: не реком. откл.)") : "";
+                rowsB.Add(
+                    "  " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed("*InterruptModeration", 23) +
+                    UiCore.Bold() + UiCore.Fg(imCol) + PadFixed(imStatus, 18) + UiCore.Normal() + wifiNote);
+
+                string tcpSummary;
+                Rgb tcpCol;
+                if (!tcp.BranchExists)
+                {
+                    tcpSummary = "[ВЕТКА ИНТЕРФЕЙСА НЕ НАЙДЕНА]";
+                    tcpCol = UiCore.SEM_ERR;
+                }
+                else if (tcp.HasAckFreq && tcp.AckFreq == 1 && tcp.HasNoDelay && tcp.NoDelay == 1)
+                {
+                    tcpSummary = "[НЕЙГЛ ВЫКЛ: AckFreq=1, NoDelay=1]";
+                    tcpCol = UiCore.SEM_OK;
+                }
+                else if (!tcp.HasAckFreq && !tcp.HasNoDelay)
+                {
+                    tcpSummary = "[СТАНДАРТ ОС (параметры не заданы)]";
+                    tcpCol = UiCore.TEXT_SECONDARY;
+                }
+                else
+                {
+                    string sAck = tcp.HasAckFreq ? tcp.AckFreq.ToString(CultureInfo.InvariantCulture) : "нет";
+                    string sNd = tcp.HasNoDelay ? tcp.NoDelay.ToString(CultureInfo.InvariantCulture) : "нет";
+                    tcpSummary = string.Format("[ЧАСТИЧНО: AckFreq={0}, NoDelay={1}]", sAck, sNd);
+                    tcpCol = UiCore.SEM_WARN;
+                }
+                rowsB.Add(
+                    "  " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed("TCP Nagle (Interfaces)", 23) +
+                    UiCore.Bold() + UiCore.Fg(tcpCol) + UiCore.TruncatePlain(tcpSummary, 55) + UiCore.Normal());
+
+                UiCore.DrawStandaloneCard(sb, "ГРУППА B (*InterruptModeration) И TCP (АЛГОРИТМ НЕЙГЛА)", rowsB, theme.Accent);
+
+                if (reconnectNote)
+                {
+                    sb.Append(UiCore.CanvasEol());
+                    sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+                    sb.Append(UiCore.LeftMargin() + "  " + UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + UiCore.CH_SQ +
+                        " Изменения вступят в силу после переподключения адаптера или перезагрузки ПК!" + UiCore.Normal());
+                    sb.Append(UiCore.CanvasEol());
+                }
+
+                if (resultRows.Count > 0)
+                {
+                    sb.Append(UiCore.CanvasEol());
+                    UiCore.DrawStandaloneCard(sb, "РЕЗУЛЬТАТ", resultRows, theme.Accent);
+                }
+
+                UiCore.FlushFrame(sb);
+
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Группа A: Отключить энергосбережение NIC (только поддерживаемые \u2192 \"0\")", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Группа B: Переключить *InterruptModeration (\"0\" / \"1\")", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " TCP Nagle: Переключить TcpAckFrequency=1 и TCPNoDelay=1 (вкл / сброс)", UiCore.TEXT_PRIMARY, false);
+                if (adapters.Count > 1)
+                {
+                    UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[4]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Сменить активный сетевой адаптер (найдено: " + adapters.Count + ")", UiCore.TEXT_PRIMARY, false);
+                }
+                UiCore.WriteLine("    [0] Назад в меню [6]", UiCore.TEXT_SECONDARY, false);
+
+                List<AdviceItem> tips = new List<AdviceItem>();
+                tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "Правятся только реально существующие в Ndi\\params параметры драйвера (с проверкой enum). Исходное состояние сохраняется в бэкап (откат в [10])."));
+                tips.Add(MakeTip("ПРИМЕНЕНИЕ", ConsoleColor.Yellow, "Адаптер программно не перезапускается, чтобы не разорвать текущую сессию \u2014 переподключи кабель/Wi-Fi или перезагрузи ПК."));
+                DrawAdviceBox("СОВЕТ", tips);
+
+                string promptRange = (adapters.Count > 1) ? "[0-4]" : "[0-3]";
+                UiCore.WritePrompt("Выбор " + promptRange + " | Esc \u2014 назад");
+                bool escaped;
+                string rawCh = ReadLineOrEsc(out escaped);
+                if (escaped || rawCh == null) return;
+                string ch = rawCh.Trim();
+                if (ch == "0") return;
+
+                resultRows.Clear();
+                if (ch == "1")
+                {
+                    ApplyNicGroupAPreset(selected, groupA, resultRows, ref reconnectNote);
+                }
+                else if (ch == "2")
+                {
+                    ToggleNicInterruptModeration(selected, intMod, resultRows, ref reconnectNote);
+                }
+                else if (ch == "3")
+                {
+                    ToggleTcpNagle(selected, tcp, resultRows, ref reconnectNote);
+                }
+                else if (ch == "4" && adapters.Count > 1)
+                {
+                    NicAdapterInfo nextNic = SelectPhysicalNic(adapters);
+                    if (nextNic != null)
+                    {
+                        selected = nextNic;
+                    }
+                }
+            }
+        }
+
+        static void RunNetworkPingCheck()
         {
             UiCore.BeginScreen("ДИАГНОСТИКА СЕТИ И ПИНГА (1.1.1.1)");
 
@@ -753,11 +1724,11 @@ namespace DerrtyOptimizer
             }
             else if (times.Count > 0)
             {
-                tips.Add(MakeTip("СТАБИЛЬНОСТЬ", ConsoleColor.Green, "Отличная связь: 0 потерь и ровный пинг — с интернетом всё в порядке."));
+                tips.Add(MakeTip("СТАБИЛЬНОСТЬ", ConsoleColor.Green, "Отличная связь: 0 потерь и ровный пинг \u2014 с интернетом всё в порядке."));
             }
             else
             {
-                tips.Add(MakeTip("СЕТЬ", ConsoleColor.Red, "Сервер 1.1.1.1 не отвечает — проверь подключение к интернету или брандмауэр."));
+                tips.Add(MakeTip("СЕТЬ", ConsoleColor.Red, "Сервер 1.1.1.1 не отвечает \u2014 проверь подключение к интернету или брандмауэр."));
             }
             tips.Add(MakeTip("СБРОС DNS", Accent, "Нажми Y, если сайты открываются долго или игра не пускает на сервер. Это безопасно и занимает секунду."));
             DrawAdviceBox("СОВЕТ", tips);
@@ -775,6 +1746,71 @@ namespace DerrtyOptimizer
             }
 
             Pause();
+        }
+
+        static void MenuNetworkCheck()
+        {
+            while (true)
+            {
+                UiCore.BeginScreen("СЕТЬ, ПИНГ, DNS И ТЮНИНГ АДАПТЕРА (NIC + TCP)");
+                UiTheme theme = UiCore.CurrentTheme;
+
+                List<NicAdapterInfo> nics = DiscoverPhysicalNics();
+                if (nics.Count == 0)
+                {
+                    UiCore.WriteLine("  Активный адаптер:  Не найден (нет активных физических Ethernet / Wi-Fi)", UiCore.SEM_WARN, false);
+                }
+                else
+                {
+                    NicAdapterInfo primary = nics[0];
+                    string extra = (nics.Count > 1) ? string.Format(" (+ ещё {0})", nics.Count - 1) : "";
+                    string summary = string.Format("{0} ({1}, {2}){3}",
+                        UiCore.TruncatePlain(primary.Name, 24),
+                        primary.IsWifi ? "Wi-Fi" : "Ethernet",
+                        FormatLinkSpeed(primary.SpeedBps),
+                        extra);
+                    UiCore.WriteLine("  Активный адаптер:  " + UiCore.TruncatePlain(summary, 60), UiCore.TEXT_PRIMARY, false);
+                }
+
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Сетевые инструменты:", UiCore.TEXT_PRIMARY, true);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Диагностика пинга и потерь (1.1.1.1, 8 пакетов + DNS)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Быстрый сброс кэша DNS (ipconfig /flushdns)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Тюнинг сетевого адаптера (NIC Advanced + TCP Nagle)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    [0] Назад в меню", UiCore.TEXT_SECONDARY, false);
+
+                List<AdviceItem> tips = new List<AdviceItem>();
+                tips.Add(MakeTip("ТЮНИНГ NIC", Accent, "В пункте [3] можно безопасно отключить энергосбережение адаптера (EEE/Green Ethernet), управлять *InterruptModeration и отключить алгоритм Нейгла (TCP)."));
+                tips.Add(MakeTip("ДИАГНОСТИКА", ConsoleColor.Cyan, "Пункт [1] проверяет стабильность пинга и потери пакетов до 1.1.1.1, а [2] мгновенно сбрасывает системный кэш DNS."));
+                DrawAdviceBox("СОВЕТ", tips);
+
+                UiCore.WritePrompt("Выбор [0-3] | Esc \u2014 назад");
+                bool escaped;
+                string rawCh = ReadLineOrEsc(out escaped);
+                if (escaped || rawCh == null) return;
+                string ch = rawCh.Trim();
+
+                if (ch == "0" || ch == "") return;
+                if (ch == "1")
+                {
+                    RunNetworkPingCheck();
+                }
+                else if (ch == "2")
+                {
+                    UiCore.WriteEmptyLine();
+                    string flushOut = TrimLinesRight(RunCmd(ExeIpConfig, "/flushdns"));
+                    string[] fLines = flushOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < fLines.Length; i++)
+                    {
+                        UiCore.WriteLine("  " + fLines[i], UiCore.SEM_OK, false);
+                    }
+                    Pause();
+                }
+                else if (ch == "3")
+                {
+                    MenuNicAndTcpTuning();
+                }
+            }
         }
 
         // ==================== [7] МЕНЕДЖЕР АВТОЗАГРУЗКИ И ПРОЦЕССЫ ====================
@@ -1052,6 +2088,12 @@ namespace DerrtyOptimizer
                 }
                 UiCore.DrawStandaloneCard(sb, "АВТОЗАГРУЗКА WINDOWS (StartupApproved)", stRows, theme.Accent);
 
+                sb.Append(UiCore.CanvasEol());
+                sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+                sb.Append(UiCore.LeftMargin() + "  " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[W]" + UiCore.Normal() +
+                    UiCore.Fg(UiCore.TEXT_PRIMARY) + " Игровой сторож (Game Watchdog): High Priority, обход Ядра 0 и FSO");
+                sb.Append(UiCore.CanvasEol());
+
                 if (statusBanner.Length > 0)
                 {
                     sb.Append(UiCore.CanvasEol());
@@ -1063,12 +2105,12 @@ namespace DerrtyOptimizer
                 UiCore.FlushFrame(sb);
 
                 List<AdviceItem> tips = new List<AdviceItem>();
-                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Введи номер (3) или несколько через запятую/пробел (2, 5, 6) для переключения. 0 или Esc — возврат в меню."));
-                tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "Ключи реестра и ярлыки не удаляются — используется штатный StartupApproved (полная синхронизация с Диспетчером задач)."));
+                tips.Add(MakeTip("УПРАВЛЕНИЕ", Accent, "Номер (3) или список (2, 5) \u2014 переключить автозагрузку. W \u2014 Игровой сторож (Game Watchdog + FSO). 0 / Esc \u2014 назад."));
+                tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "Ключи реестра и ярлыки не удаляются \u2014 используется штатный StartupApproved (полная синхронизация с Диспетчером задач)."));
                 tips.Add(MakeTip("СИСТЕМА", ConsoleColor.Yellow, "Элементы [СИСТЕМА] (защита, аудио, GPU, тачпад) защищены дополнительным подтверждением Y/Д перед отключением."));
                 DrawAdviceBox("СОВЕТ", tips);
 
-                UiCore.WritePrompt("Номера для переключения (пример: 2, 5) | 0 или Esc — назад");
+                UiCore.WritePrompt("Номера (2, 5) | W \u2014 Game Watchdog | 0 / Esc \u2014 назад");
                 bool escaped;
                 string rawInput = ReadLineOrEsc(out escaped);
                 if (escaped || rawInput == null)
@@ -1083,6 +2125,13 @@ namespace DerrtyOptimizer
                 }
                 if (trimmed.Length == 0)
                 {
+                    statusBanner = "";
+                    continue;
+                }
+                if (trimmed.Equals("w", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Equals("\u0446", StringComparison.OrdinalIgnoreCase))
+                {
+                    MenuGameWatchdog();
                     statusBanner = "";
                     continue;
                 }
@@ -1122,7 +2171,7 @@ namespace DerrtyOptimizer
 
                 if (selectedIndices.Count == 0)
                 {
-                    statusBanner = "Неверный ввод. Введи номера от 1 до " + startupItems.Count + " (или 0 / Esc для выхода).";
+                    statusBanner = "Неверный ввод. Введи номера от 1 до " + startupItems.Count + " (или W, 0 / Esc).";
                     statusColor = UiCore.SEM_ERR;
                     continue;
                 }
@@ -1169,6 +2218,1381 @@ namespace DerrtyOptimizer
 
                 statusBanner = UiCore.TruncatePlain(string.Join(" | ", summaryParts.ToArray()), 70);
                 statusColor = (errorList.Count > 0) ? UiCore.SEM_ERR : ((changedList.Count > 0) ? UiCore.SEM_OK : UiCore.SEM_WARN);
+            }
+        }
+
+        // ==================== [7 -> W] ИГРОВОЙ СТОРОЖ (GAME WATCHDOG) И FSO ====================
+        const string FSO_TOKEN = "DISABLEDXMAXIMIZEDWINDOWEDMODE";
+
+        static readonly string[] WatchdogExcludedProcs = new string[]
+        {
+            "idle", "system", "csrss", "lsass", "svchost", "dwm", "explorer", "optimizer",
+            "smss", "wininit", "winlogon", "services", "registry", "memory compression",
+            "secure system", "fontdrvhost", "conhost", "audiodg", "sihost", "ctfmon",
+            "spoolsv", "wmiprvse", "dllhost", "taskhostw", "msmpeng", "nissrv",
+            "securityhealthservice", "searchindexer", "runtimebroker", "system idle process"
+        };
+
+        static string StripExeSuffix(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            string t = name.Trim();
+            if (t.Equals(".exe", StringComparison.OrdinalIgnoreCase)) return "";
+            if (t.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && t.Length > 4)
+            {
+                return t.Substring(0, t.Length - 4);
+            }
+            return t;
+        }
+
+        static bool IsExcludedWatchdogProcess(string procName)
+        {
+            string baseName = StripExeSuffix(procName);
+            if (baseName.Length == 0) return true;
+
+            try
+            {
+                using (Process cur = Process.GetCurrentProcess())
+                {
+                    if (baseName.Equals(cur.ProcessName, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            catch { }
+
+            for (int i = 0; i < WatchdogExcludedProcs.Length; i++)
+            {
+                if (baseName.Equals(WatchdogExcludedProcs[i], StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        static bool TryNormalizeGameExe(string raw, out string normalized, out string err)
+        {
+            normalized = "";
+            err = "";
+            if (string.IsNullOrEmpty(raw))
+            {
+                err = "пустое имя файла";
+                return false;
+            }
+
+            string s = raw.Trim().Trim('"').Trim();
+            if (s.Length == 0)
+            {
+                err = "пустое имя файла";
+                return false;
+            }
+
+            if (s.IndexOf('\\') >= 0 || s.IndexOf('/') >= 0)
+            {
+                try { s = Path.GetFileName(s); }
+                catch
+                {
+                    err = "некорректное имя файла";
+                    return false;
+                }
+            }
+
+            if (string.IsNullOrEmpty(s) || s.StartsWith("#", StringComparison.Ordinal))
+            {
+                err = "некорректное имя процесса";
+                return false;
+            }
+
+            if (s.IndexOf("..", StringComparison.Ordinal) >= 0 || s.IndexOf('|') >= 0)
+            {
+                err = "недопустимые символы в имени файла";
+                return false;
+            }
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] < 32)
+                {
+                    err = "недопустимые символы в имени файла";
+                    return false;
+                }
+                for (int k = 0; k < invalid.Length; k++)
+                {
+                    if (s[i] == invalid[k])
+                    {
+                        err = "недопустимые символы в имени файла";
+                        return false;
+                    }
+                }
+            }
+
+            if (!s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s + ".exe";
+            }
+
+            if (s.Length > 100)
+            {
+                err = "имя файла слишком длинное";
+                return false;
+            }
+
+            string baseName = StripExeSuffix(s);
+            if (baseName.Length == 0 || baseName.Trim('.').Length == 0)
+            {
+                err = "некорректное имя .exe";
+                return false;
+            }
+
+            if (IsExcludedWatchdogProcess(baseName))
+            {
+                err = "системный процесс (" + s + ") защищён от добавления в Watchdog";
+                return false;
+            }
+
+            normalized = s;
+            return true;
+        }
+
+        static bool LoadWatchdogConfig(out WatchdogConfig cfg, out string error)
+        {
+            cfg = new WatchdogConfig();
+            error = "";
+
+            if (!ValidateProtectedFileSecurity(GamesListPath, "games.txt", out error))
+            {
+                if (!EnsureProtectedStorageReadyWithPrompt(GamesListPath, "games.txt", out error))
+                {
+                    return false;
+                }
+            }
+
+            if (!File.Exists(GamesListPath))
+            {
+                return true;
+            }
+
+            try
+            {
+                string[] lines = File.ReadAllLines(GamesListPath, Encoding.UTF8);
+                HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string l = lines[i].Trim();
+                    if (l.Length == 0) continue;
+
+                    if (l.StartsWith("#AFFINITY_SKIP_CORE0=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string val = l.Substring("#AFFINITY_SKIP_CORE0=".Length).Trim();
+                        cfg.SkipCore0 = (val == "1");
+                        continue;
+                    }
+                    if (l.StartsWith("#", StringComparison.Ordinal)) continue;
+
+                    string norm, nErr;
+                    if (TryNormalizeGameExe(l, out norm, out nErr))
+                    {
+                        if (seen.Add(norm))
+                        {
+                            cfg.Games.Add(norm);
+                        }
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static bool SaveWatchdogConfig(WatchdogConfig cfg, out string error)
+        {
+            error = "";
+            if (!EnsureProtectedStorageReadyWithPrompt(GamesListPath, "games.txt", out error))
+            {
+                return false;
+            }
+
+            List<string> outLines = new List<string>(cfg.Games.Count + 1);
+            outLines.Add("#AFFINITY_SKIP_CORE0=" + (cfg.SkipCore0 ? "1" : "0"));
+            for (int i = 0; i < cfg.Games.Count; i++)
+            {
+                outLines.Add(cfg.Games[i]);
+            }
+
+            return WriteProtectedFileAtomic(GamesListPath, outLines, out error);
+        }
+
+        static bool HasFsoDisabled(string layersValue)
+        {
+            if (string.IsNullOrEmpty(layersValue)) return false;
+            string[] tokens = layersValue.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string tk = tokens[i];
+                if (i == 0 && tk.StartsWith("~", StringComparison.Ordinal))
+                {
+                    if (tk.Length == 1) continue;
+                    tk = tk.Substring(1);
+                }
+                if (tk.Equals(FSO_TOKEN, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        static string ToggleFsoLayersValue(string existingVal, out bool newFsoDisabled)
+        {
+            bool hadTilde = false;
+            bool hadFso = false;
+            List<string> otherTokens = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (!string.IsNullOrEmpty(existingVal))
+            {
+                string[] parts = existingVal.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string tk = parts[i];
+                    if (i == 0 && tk.StartsWith("~", StringComparison.Ordinal))
+                    {
+                        hadTilde = true;
+                        if (tk.Length == 1) continue;
+                        tk = tk.Substring(1);
+                    }
+                    if (tk.Length == 0) continue;
+
+                    if (tk.Equals(FSO_TOKEN, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hadFso = true;
+                    }
+                    else if (seen.Add(tk))
+                    {
+                        otherTokens.Add(tk);
+                    }
+                }
+            }
+
+            if (hadFso)
+            {
+                newFsoDisabled = false;
+                if (otherTokens.Count == 0) return null;
+                string joined = string.Join(" ", otherTokens.ToArray());
+                return hadTilde ? ("~ " + joined) : joined;
+            }
+
+            newFsoDisabled = true;
+            otherTokens.Add(FSO_TOKEN);
+            return "~ " + string.Join(" ", otherTokens.ToArray());
+        }
+
+        static void AddWatchdogResult(List<string> resultRows, Rgb color, string plainText)
+        {
+            resultRows.Add("  " + UiCore.Fg(color) + UiCore.TruncatePlain(plainText, 78));
+        }
+
+        static HashSet<string> CaptureRunningProcessNames()
+        {
+            HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Process[] raw = null;
+            try
+            {
+                raw = Process.GetProcesses();
+                for (int i = 0; i < raw.Length; i++)
+                {
+                    Process p = raw[i];
+                    if (p == null) continue;
+                    try
+                    {
+                        string pn = p.ProcessName;
+                        if (!string.IsNullOrEmpty(pn)) names.Add(pn);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (raw != null)
+                {
+                    for (int i = 0; i < raw.Length; i++)
+                    {
+                        try { if (raw[i] != null) raw[i].Dispose(); }
+                        catch { }
+                    }
+                }
+            }
+            return names;
+        }
+
+        static List<ProcMemInfo> CaptureUserProcessesForWatchdog()
+        {
+            Dictionary<string, long> memByName = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            Process[] raw = null;
+            try
+            {
+                raw = Process.GetProcesses();
+                for (int i = 0; i < raw.Length; i++)
+                {
+                    Process p = raw[i];
+                    if (p == null) continue;
+                    try
+                    {
+                        string pn = p.ProcessName;
+                        if (string.IsNullOrEmpty(pn)) continue;
+                        if (IsExcludedWatchdogProcess(pn)) continue;
+
+                        bool isSession0 = false;
+                        try { isSession0 = (p.SessionId == 0); }
+                        catch { isSession0 = false; }
+                        if (isSession0) continue;
+
+                        long ws = 0;
+                        try { ws = p.WorkingSet64; }
+                        catch { }
+
+                        long prev;
+                        if (!memByName.TryGetValue(pn, out prev) || ws > prev)
+                        {
+                            memByName[pn] = ws;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (raw != null)
+                {
+                    for (int i = 0; i < raw.Length; i++)
+                    {
+                        try { if (raw[i] != null) raw[i].Dispose(); }
+                        catch { }
+                    }
+                }
+            }
+
+            List<ProcMemInfo> list = new List<ProcMemInfo>(memByName.Count);
+            foreach (KeyValuePair<string, long> kv in memByName)
+            {
+                list.Add(new ProcMemInfo { Name = kv.Key, Bytes = kv.Value });
+            }
+            list.Sort(delegate(ProcMemInfo a, ProcMemInfo b)
+            {
+                int cmp = b.Bytes.CompareTo(a.Bytes);
+                if (cmp != 0) return cmp;
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            });
+            return list;
+        }
+
+        static void HandleWatchdogAddGame(WatchdogConfig cfg, List<string> resultRows)
+        {
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Добавление игры в Watchdog:", UiCore.CurrentTheme.Accent, true);
+            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Выбрать из списка запущенных процессов (без системных)", UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Ввести имя .exe вручную (например: cs2.exe)", UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("    [0] Отмена", UiCore.TEXT_SECONDARY, false);
+            UiCore.WriteInlinePrompt("Выбор [0-2], Esc \u2014 отмена: ");
+
+            bool mEsc;
+            string mRaw = ReadLineOrEsc(out mEsc);
+            if (mEsc || mRaw == null) return;
+            string mCh = mRaw.Trim();
+
+            if (mCh == "2")
+            {
+                UiCore.WriteInlinePrompt("Имя процесса (например, dota2.exe), Esc \u2014 отмена: ");
+                bool nEsc;
+                string nRaw = ReadLineOrEsc(out nEsc);
+                if (nEsc || nRaw == null || nRaw.Trim().Length == 0) return;
+
+                string norm, nErr;
+                if (!TryNormalizeGameExe(nRaw, out norm, out nErr))
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] " + nErr);
+                    return;
+                }
+
+                for (int i = 0; i < cfg.Games.Count; i++)
+                {
+                    if (cfg.Games[i].Equals(norm, StringComparison.OrdinalIgnoreCase))
+                    {
+                        AddWatchdogResult(resultRows, UiCore.SEM_WARN, norm + " уже есть в списке Watchdog.");
+                        return;
+                    }
+                }
+
+                cfg.Games.Add(norm);
+                string sErr;
+                if (SaveWatchdogConfig(cfg, out sErr))
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_OK, "[OK] Добавлено в games.txt: " + norm);
+                }
+                else
+                {
+                    cfg.Games.RemoveAt(cfg.Games.Count - 1);
+                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + sErr);
+                }
+                return;
+            }
+
+            if (mCh != "1") return;
+
+            List<ProcMemInfo> procs = CaptureUserProcessesForWatchdog();
+            int showCount = Math.Min(24, procs.Count);
+            if (showCount == 0)
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_WARN, "Подходящих пользовательских процессов не найдено.");
+                return;
+            }
+
+            HashSet<string> existingBases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < cfg.Games.Count; i++)
+            {
+                existingBases.Add(StripExeSuffix(cfg.Games[i]));
+            }
+
+            UiTheme theme = UiCore.CurrentTheme;
+            StringBuilder sb = new StringBuilder(4096);
+            UiCore.BeginFrame(sb, 3, false);
+            UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+            UiCore.AppendPanelRow(sb, theme,
+                "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБОР ИГРЫ ИЗ ТЕКУЩИХ ПОЛЬЗОВАТЕЛЬСКИХ ПРОЦЕССОВ" + UiCore.Normal());
+            UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Отмена", theme.Name);
+            sb.Append(UiCore.CanvasEol());
+
+            List<string> pRows = new List<string>();
+            int half = (showCount + 1) / 2;
+            for (int r = 0; r < half; r++)
+            {
+                ProcMemInfo left = procs[r];
+                bool leftIn = existingBases.Contains(left.Name);
+                string leftIdx = string.Format("[{0,2}]", r + 1);
+                string leftTag = leftIn ? "*" : " ";
+                string leftCol =
+                    " " + UiCore.Bold() + UiCore.Fg(theme.Accent) + leftIdx + UiCore.Normal() +
+                    UiCore.Fg(leftIn ? UiCore.SEM_OK : UiCore.TEXT_PRIMARY) + leftTag +
+                    PadFixed(UiCore.TruncatePlain(left.Name + ".exe", 21), 21) +
+                    UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("{0,6:F0} МБ", left.Bytes / 1048576.0);
+
+                string rightCol = "";
+                int r2 = r + half;
+                if (r2 < showCount)
+                {
+                    ProcMemInfo right = procs[r2];
+                    bool rightIn = existingBases.Contains(right.Name);
+                    string rightIdx = string.Format("[{0,2}]", r2 + 1);
+                    string rightTag = rightIn ? "*" : " ";
+                    rightCol =
+                        UiCore.Bold() + UiCore.Fg(theme.Accent) + rightIdx + UiCore.Normal() +
+                        UiCore.Fg(rightIn ? UiCore.SEM_OK : UiCore.TEXT_PRIMARY) + rightTag +
+                        PadFixed(UiCore.TruncatePlain(right.Name + ".exe", 21), 21) +
+                        UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("{0,6:F0} МБ", right.Bytes / 1048576.0);
+                }
+
+                pRows.Add(
+                    UiCore.PadRightAnsi(leftCol, 39) +
+                    " " + UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.TH_V + " " +
+                    rightCol);
+            }
+            pRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Символ * означает, что процесс уже добавлен в games.txt.");
+            UiCore.DrawStandaloneCard(sb, "ЗАПУЩЕННЫЕ ПРОЦЕССЫ (ТОП-" + showCount + " ПО ОЗУ)", pRows, theme.Accent);
+            UiCore.FlushFrame(sb);
+
+            UiCore.WritePrompt(string.Format("Номера для добавления (1-{0}, пример: 1, 3) | 0 / Esc \u2014 отмена", showCount));
+            bool pEsc;
+            string pRaw = ReadLineOrEsc(out pEsc);
+            if (pEsc || pRaw == null) return;
+            string pTrim = pRaw.Trim();
+            if (pTrim == "0" || pTrim.Length == 0) return;
+
+            string[] tokens = pTrim.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            List<string> added = new List<string>();
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                int idx;
+                if (int.TryParse(tokens[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out idx) &&
+                    idx >= 1 && idx <= showCount)
+                {
+                    string norm, nErr;
+                    if (TryNormalizeGameExe(procs[idx - 1].Name + ".exe", out norm, out nErr))
+                    {
+                        bool exists = false;
+                        for (int k = 0; k < cfg.Games.Count; k++)
+                        {
+                            if (cfg.Games[k].Equals(norm, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+                        }
+                        if (!exists)
+                        {
+                            cfg.Games.Add(norm);
+                            added.Add(norm);
+                        }
+                    }
+                }
+            }
+
+            if (added.Count == 0)
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_WARN, "Новые процессы не выбраны (или уже есть в списке).");
+                return;
+            }
+
+            string saveErr;
+            if (SaveWatchdogConfig(cfg, out saveErr))
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_OK, "[OK] Добавлено: " + string.Join(", ", added.ToArray()));
+            }
+            else
+            {
+                for (int i = 0; i < added.Count; i++) cfg.Games.Remove(added[i]);
+                AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + saveErr);
+            }
+        }
+
+        static void HandleWatchdogRemoveGame(WatchdogConfig cfg, List<string> resultRows)
+        {
+            if (cfg.Games.Count == 0)
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_WARN, "Список games.txt пуст \u2014 удалять нечего.");
+                return;
+            }
+
+            UiCore.WriteEmptyLine();
+            UiCore.WriteInlinePrompt(string.Format("Номера игр для удаления [1-{0}] (пример: 1, 2), Esc \u2014 отмена: ", cfg.Games.Count));
+            bool rEsc;
+            string rRaw = ReadLineOrEsc(out rEsc);
+            if (rEsc || rRaw == null) return;
+            string rTrim = rRaw.Trim();
+            if (rTrim == "0" || rTrim.Length == 0) return;
+
+            string[] tokens = rTrim.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            HashSet<int> toRemoveIdx = new HashSet<int>();
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                int idx;
+                if (int.TryParse(tokens[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out idx) &&
+                    idx >= 1 && idx <= cfg.Games.Count)
+                {
+                    toRemoveIdx.Add(idx - 1);
+                }
+            }
+
+            if (toRemoveIdx.Count == 0)
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_WARN, "Некорректные номера \u2014 список не изменён.");
+                return;
+            }
+
+            List<string> backupList = new List<string>(cfg.Games);
+            List<string> removedNames = new List<string>();
+            List<string> kept = new List<string>();
+            for (int i = 0; i < cfg.Games.Count; i++)
+            {
+                if (toRemoveIdx.Contains(i)) removedNames.Add(cfg.Games[i]);
+                else kept.Add(cfg.Games[i]);
+            }
+
+            cfg.Games = kept;
+            string sErr;
+            if (SaveWatchdogConfig(cfg, out sErr))
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_OK, "[OK] Удалено: " + string.Join(", ", removedNames.ToArray()));
+            }
+            else
+            {
+                cfg.Games = backupList;
+                AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + sErr);
+            }
+        }
+
+        static List<RunningGameTarget> FindRunningListedGames(WatchdogConfig cfg)
+        {
+            List<RunningGameTarget> list = new List<RunningGameTarget>();
+            if (cfg == null || cfg.Games.Count == 0) return list;
+
+            HashSet<string> wantedBases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < cfg.Games.Count; i++)
+            {
+                wantedBases.Add(StripExeSuffix(cfg.Games[i]));
+            }
+
+            Process[] raw = null;
+            try
+            {
+                raw = Process.GetProcesses();
+                HashSet<string> seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < raw.Length; i++)
+                {
+                    Process p = raw[i];
+                    if (p == null) continue;
+                    try
+                    {
+                        string pn = p.ProcessName;
+                        if (string.IsNullOrEmpty(pn) || !wantedBases.Contains(pn)) continue;
+
+                        RunningGameTarget t = new RunningGameTarget();
+                        t.ProcessName = pn + ".exe";
+                        t.Pid = p.Id;
+
+                        try
+                        {
+                            string path = p.MainModule.FileName;
+                            if (!string.IsNullOrEmpty(path))
+                            {
+                                t.ExePath = path;
+                                t.PathAccessDenied = false;
+                                string curLayer = GetRegStr(RegistryHive.CurrentUser, REG_APPCOMPAT_LAYERS, path, "");
+                                t.FsoDisabled = HasFsoDisabled(curLayer);
+                            }
+                            else
+                            {
+                                t.PathAccessDenied = true;
+                            }
+                        }
+                        catch (Win32Exception)
+                        {
+                            t.PathAccessDenied = true;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            t.PathAccessDenied = true;
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            t.PathAccessDenied = true;
+                        }
+
+                        string dedupKey = t.PathAccessDenied ? ("DENIED|" + pn) : ("PATH|" + t.ExePath);
+                        if (seenKeys.Add(dedupKey))
+                        {
+                            list.Add(t);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (raw != null)
+                {
+                    for (int i = 0; i < raw.Length; i++)
+                    {
+                        try { if (raw[i] != null) raw[i].Dispose(); }
+                        catch { }
+                    }
+                }
+            }
+
+            list.Sort(delegate(RunningGameTarget a, RunningGameTarget b)
+            {
+                return StringComparer.OrdinalIgnoreCase.Compare(a.ProcessName, b.ProcessName);
+            });
+            for (int i = 0; i < list.Count; i++) list[i].Index = i + 1;
+            return list;
+        }
+
+        static void ApplyFsoToggleForPath(string exePath, List<string> resultRows)
+        {
+            if (!IsValidFsoExeValueName(exePath))
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Некорректный путь к .exe файлу.");
+                return;
+            }
+
+            string bErr;
+            if (!EnsureDynamicRegBackup(RegistryHive.CurrentUser, REG_APPCOMPAT_LAYERS, exePath, out bErr))
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[БЭКАП] " + bErr + " \u2014 изменение FSO отменено");
+                return;
+            }
+
+            string existing = GetRegStr(RegistryHive.CurrentUser, REG_APPCOMPAT_LAYERS, exePath, "");
+            bool newDisabled;
+            string newVal = ToggleFsoLayersValue(existing, out newDisabled);
+
+            try
+            {
+                if (newVal == null)
+                {
+                    DeleteRegValue(RegistryHive.CurrentUser, REG_APPCOMPAT_LAYERS, exePath);
+                }
+                else
+                {
+                    SetRegStrKind(RegistryHive.CurrentUser, REG_APPCOMPAT_LAYERS, exePath, newVal, RegistryValueKind.String);
+                }
+
+                string fname = Path.GetFileName(exePath);
+                if (newDisabled)
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_OK,
+                        "[OK] FSO отключён (" + FSO_TOKEN + ") для " + fname);
+                }
+                else
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_OK,
+                        "[OK] FSO возвращён к стандарту для " + fname + (newVal != null ? " (другие флаги сохранены)" : ""));
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_WARN, "[НЕТ ПРАВ] Нет доступа к ветке AppCompatFlags\\Layers.");
+            }
+            catch (SecurityException)
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_WARN, "[НЕТ ПРАВ] Нет доступа к ветке AppCompatFlags\\Layers.");
+            }
+            catch (Exception ex)
+            {
+                AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Запись FSO: " + ex.Message);
+            }
+        }
+
+        static void HandleWatchdogFsoMenu(WatchdogConfig cfg, List<string> resultRows)
+        {
+            List<RunningGameTarget> running = FindRunningListedGames(cfg);
+
+            UiTheme theme = UiCore.CurrentTheme;
+            StringBuilder sb = new StringBuilder(4096);
+            UiCore.BeginFrame(sb, 3, false);
+            UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+            UiCore.AppendPanelRow(sb, theme,
+                "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "УПРАВЛЕНИЕ FSO (DisableFullscreenOptimizations)" + UiCore.Normal());
+            UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад", theme.Name);
+            sb.Append(UiCore.CanvasEol());
+
+            List<string> fRows = new List<string>();
+            if (running.Count == 0)
+            {
+                fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Запущенных игр из games.txt сейчас не обнаружено.");
+                fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Можно выбрать [P] и указать полный путь к .exe вручную.");
+            }
+            else
+            {
+                fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                    PadFixed("#", 4) + " " +
+                    PadFixed("Процесс", 17) + " " +
+                    PadFixed("Статус FSO", 20) + " " +
+                    "Путь (.exe)");
+
+                for (int i = 0; i < running.Count; i++)
+                {
+                    RunningGameTarget t = running[i];
+                    string idxStr = string.Format("[{0}]", t.Index);
+                    string stStr;
+                    Rgb stCol;
+                    string pathDisp;
+
+                    if (t.PathAccessDenied)
+                    {
+                        stStr = "[НЕТ ДОСТУПА К ПУТИ]";
+                        stCol = UiCore.SEM_WARN;
+                        pathDisp = "Античит / нет прав (используй [P])";
+                    }
+                    else if (t.FsoDisabled)
+                    {
+                        stStr = "[FSO ОТКЛЮЧЁН]";
+                        stCol = UiCore.SEM_OK;
+                        pathDisp = t.ExePath;
+                    }
+                    else
+                    {
+                        stStr = "[СТАНДАРТ ОС]";
+                        stCol = UiCore.TEXT_SECONDARY;
+                        pathDisp = t.ExePath;
+                    }
+
+                    fRows.Add(
+                        "  " + UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(idxStr, 4) + UiCore.Normal() +
+                        " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(UiCore.TruncatePlain(t.ProcessName, 17), 17) +
+                        " " + UiCore.Bold() + UiCore.Fg(stCol) + PadFixed(UiCore.TruncatePlain(stStr, 20), 20) + UiCore.Normal() +
+                        " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(pathDisp, 35));
+                }
+            }
+            UiCore.DrawStandaloneCard(sb, "ЗАПУЩЕННЫЕ ИГРЫ ИЗ СПИСКА (HKCU\\...\\AppCompatFlags\\Layers)", fRows, theme.Accent);
+            UiCore.FlushFrame(sb);
+
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[P]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Указать полный путь к .exe вручную (переключить FSO)", UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("    [0] Назад в меню Watchdog", UiCore.TEXT_SECONDARY, false);
+
+            string pText = (running.Count > 0)
+                ? string.Format("Номер [1-{0}] | P \u2014 путь вручную | 0 / Esc \u2014 назад", running.Count)
+                : "P \u2014 путь вручную | 0 / Esc \u2014 назад";
+            UiCore.WritePrompt(pText);
+
+            bool escaped;
+            string raw = ReadLineOrEsc(out escaped);
+            if (escaped || raw == null) return;
+            string trim = raw.Trim();
+            if (trim == "0" || trim.Length == 0) return;
+
+            if (trim.Equals("p", StringComparison.OrdinalIgnoreCase) ||
+                trim.Equals("\u0437", StringComparison.OrdinalIgnoreCase))
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteInlinePrompt("Полный путь к .exe (Esc \u2014 отмена): ");
+                bool pathEsc;
+                string pathRaw = ReadLineOrEsc(260, out pathEsc);
+                if (pathEsc || pathRaw == null) return;
+                string cleanPath = pathRaw.Trim().Trim('"').Trim();
+                if (cleanPath.Length == 0) return;
+
+                try
+                {
+                    cleanPath = Path.GetFullPath(cleanPath);
+                }
+                catch
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Некорректный формат пути к файлу.");
+                    return;
+                }
+
+                if (!IsValidFsoExeValueName(cleanPath))
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Укажи абсолютный путь вида C:\\...\\game.exe.");
+                    return;
+                }
+
+                if (!File.Exists(cleanPath))
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_WARN, "[НЕ НАЙДЕН] Файл не существует: " + UiCore.TruncatePlain(cleanPath, 46));
+                    return;
+                }
+
+                ApplyFsoToggleForPath(cleanPath, resultRows);
+                return;
+            }
+
+            int pick;
+            if (int.TryParse(trim, NumberStyles.Integer, CultureInfo.InvariantCulture, out pick) &&
+                pick >= 1 && pick <= running.Count)
+            {
+                RunningGameTarget target = running[pick - 1];
+                if (target.PathAccessDenied)
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_WARN,
+                        "[НЕТ ДОСТУПА К ПУТИ] " + target.ProcessName + ": античит/права блокируют MainModule (используй [P]).");
+                    return;
+                }
+                ApplyFsoToggleForPath(target.ExePath, resultRows);
+            }
+        }
+
+        static ulong ReadAffinityUlong(IntPtr ptr)
+        {
+            if (IntPtr.Size == 8) return unchecked((ulong)ptr.ToInt64());
+            return unchecked((uint)ptr.ToInt32());
+        }
+
+        static string FormatProcessPriority(ProcessPriorityClass prio)
+        {
+            switch (prio)
+            {
+                case ProcessPriorityClass.High:        return "Высокий";
+                case ProcessPriorityClass.AboveNormal: return "Выше норм.";
+                case ProcessPriorityClass.Normal:      return "Обычный";
+                case ProcessPriorityClass.BelowNormal: return "Ниже норм.";
+                case ProcessPriorityClass.Idle:        return "Низкий";
+                case ProcessPriorityClass.RealTime:    return "Реал.вр.";
+                default:                               return "\u2014";
+            }
+        }
+
+        static string FormatWatchdogCores(ulong curAff, ulong allCoresMask, ulong skipCore0Mask, int physCoreCount)
+        {
+            if (curAff == 0UL) return "\u2014";
+            if (skipCore0Mask != 0UL && curAff == skipCore0Mask && physCoreCount >= 4)
+            {
+                return string.Format("C1..C{0}", physCoreCount - 1);
+            }
+            if (allCoresMask != 0UL && curAff == allCoresMask)
+            {
+                return string.Format("Все ({0})", NativeApi.CountBits(curAff));
+            }
+            return string.Format("{0} пот.", NativeApi.CountBits(curAff));
+        }
+
+        static List<WatchdogRow> PollAndOptimizeWatchdog(
+            WatchdogConfig cfg,
+            bool effectiveSkipCore0,
+            ulong allCoresMask,
+            ulong skipCore0Mask,
+            IntPtr affinityPtr,
+            int physCoreCount,
+            out int activeCount)
+        {
+            activeCount = 0;
+            List<WatchdogRow> rows = new List<WatchdogRow>();
+
+            Process[] allProcs = null;
+            try
+            {
+                allProcs = Process.GetProcesses();
+                Dictionary<string, List<Process>> byName = new Dictionary<string, List<Process>>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 0; i < allProcs.Length; i++)
+                {
+                    Process p = allProcs[i];
+                    if (p == null) continue;
+                    string pn = null;
+                    try { pn = p.ProcessName; }
+                    catch { continue; }
+                    if (string.IsNullOrEmpty(pn)) continue;
+
+                    List<Process> bucket;
+                    if (!byName.TryGetValue(pn, out bucket))
+                    {
+                        bucket = new List<Process>();
+                        byName[pn] = bucket;
+                    }
+                    bucket.Add(p);
+                }
+
+                for (int g = 0; g < cfg.Games.Count; g++)
+                {
+                    string gameExe = cfg.Games[g];
+                    string baseName = StripExeSuffix(gameExe);
+
+                    List<Process> matches;
+                    if (!byName.TryGetValue(baseName, out matches) || matches.Count == 0)
+                    {
+                        WatchdogRow waitRow = new WatchdogRow();
+                        waitRow.GameName = gameExe;
+                        waitRow.IsRunning = false;
+                        waitRow.Pid = 0;
+                        waitRow.PriorityText = "\u2014";
+                        waitRow.CoresText = "\u2014";
+                        waitRow.RamText = "   \u2014";
+                        waitRow.StatusText = "Ожидание...";
+                        waitRow.StatusColor = UiCore.TEXT_DIM;
+                        rows.Add(waitRow);
+                        continue;
+                    }
+
+                    for (int m = 0; m < matches.Count; m++)
+                    {
+                        Process p = matches[m];
+                        WatchdogRow row = new WatchdogRow();
+                        row.GameName = gameExe;
+                        row.IsRunning = true;
+                        row.Pid = 0;
+                        row.PriorityText = "\u2014";
+                        row.CoresText = "\u2014";
+                        row.RamText = "   \u2014";
+
+                        try { row.Pid = p.Id; }
+                        catch { }
+
+                        try
+                        {
+                            double mb = p.WorkingSet64 / 1048576.0;
+                            row.RamText = string.Format(CultureInfo.InvariantCulture, "{0,6:F0} МБ", mb);
+                        }
+                        catch { }
+
+                        bool protectedByAc = false;
+                        bool exited = false;
+
+                        try
+                        {
+                            if (p.HasExited)
+                            {
+                                exited = true;
+                            }
+                            else
+                            {
+                                ProcessPriorityClass curPrio = p.PriorityClass;
+                                if (curPrio != ProcessPriorityClass.High)
+                                {
+                                    p.PriorityClass = ProcessPriorityClass.High;
+                                    curPrio = ProcessPriorityClass.High;
+                                }
+                                row.PriorityText = FormatProcessPriority(curPrio);
+
+                                if (effectiveSkipCore0)
+                                {
+                                    ulong curAff = ReadAffinityUlong(p.ProcessorAffinity);
+                                    if (curAff != skipCore0Mask)
+                                    {
+                                        p.ProcessorAffinity = affinityPtr;
+                                        curAff = skipCore0Mask;
+                                    }
+                                    row.CoresText = FormatWatchdogCores(curAff, allCoresMask, skipCore0Mask, physCoreCount);
+                                }
+                                else
+                                {
+                                    try
+                                    {
+                                        ulong curAff = ReadAffinityUlong(p.ProcessorAffinity);
+                                        row.CoresText = FormatWatchdogCores(curAff, allCoresMask, skipCore0Mask, physCoreCount);
+                                    }
+                                    catch (Win32Exception) { row.CoresText = "\u2014"; }
+                                    catch (UnauthorizedAccessException) { row.CoresText = "\u2014"; }
+                                    catch (InvalidOperationException) { exited = true; }
+                                }
+                            }
+                        }
+                        catch (Win32Exception)
+                        {
+                            protectedByAc = true;
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            protectedByAc = true;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            bool isEx = true;
+                            try { isEx = p.HasExited; }
+                            catch { }
+                            if (isEx) exited = true;
+                            else protectedByAc = true;
+                        }
+
+                        if (exited)
+                        {
+                            row.StatusText = "[ЗАВЕРШЁН]";
+                            row.StatusColor = UiCore.TEXT_SECONDARY;
+                        }
+                        else if (protectedByAc)
+                        {
+                            activeCount++;
+                            row.StatusText = "[ЗАЩИТА А/Ч]";
+                            row.StatusColor = UiCore.SEM_WARN;
+                        }
+                        else
+                        {
+                            activeCount++;
+                            row.StatusText = effectiveSkipCore0 ? "[OK: HIGH, -C0]" : "[OK: HIGH]";
+                            row.StatusColor = UiCore.SEM_OK;
+                        }
+
+                        rows.Add(row);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (allProcs != null)
+                {
+                    for (int i = 0; i < allProcs.Length; i++)
+                    {
+                        try { if (allProcs[i] != null) allProcs[i].Dispose(); }
+                        catch { }
+                    }
+                }
+            }
+
+            return rows;
+        }
+
+        static void RunGameWatchdogLive(WatchdogConfig cfg, List<ulong> coreMasks, bool canSkipCore0, ulong allCoresMask, ulong skipCore0Mask)
+        {
+            if (cfg.Games.Count == 0)
+            {
+                UiCore.BeginScreen("ЖИВОЙ РЕЖИМ GAME WATCHDOG");
+                UiCore.WriteLine("  [!] Список игр games.txt пуст. Сначала добавь хотя бы одну игру в пункте [2].", UiCore.SEM_WARN, true);
+                Pause();
+                return;
+            }
+
+            bool effectiveSkipCore0 = cfg.SkipCore0 && canSkipCore0 && skipCore0Mask != 0UL;
+            IntPtr affinityPtr = (IntPtr.Size == 8)
+                ? new IntPtr(unchecked((long)skipCore0Mask))
+                : new IntPtr(unchecked((int)skipCore0Mask));
+
+            Stopwatch sw = Stopwatch.StartNew();
+            long lastPollMs = -2000;
+            int lastWinW = -1;
+            int lastWinH = -1;
+            bool firstFrame = true;
+            bool cursorHidden = false;
+
+            try
+            {
+                if (UiCore.TrueColorEnabled)
+                {
+                    UiCore.HideCursor();
+                    cursorHidden = true;
+                }
+
+                while (true)
+                {
+                    if (!Console.IsInputRedirected)
+                    {
+                        while (Console.KeyAvailable)
+                        {
+                            ConsoleKeyInfo ki = Console.ReadKey(true);
+                            if (IsIgnoredSystemKey(ki.Key)) continue;
+                            if (ki.Key == ConsoleKey.Escape || ki.Key == ConsoleKey.Q)
+                            {
+                                return;
+                            }
+                        }
+                    }
+
+                    int curW, curH;
+                    UiCore.GetWindowSizeSafe(out curW, out curH);
+                    bool resized = (curW != lastWinW || curH != lastWinH);
+                    long nowMs = sw.ElapsedMilliseconds;
+
+                    if (firstFrame || resized || (nowMs - lastPollMs >= 2000))
+                    {
+                        lastWinW = curW;
+                        lastWinH = curH;
+                        lastPollMs = nowMs;
+
+                        int activeCount;
+                        List<WatchdogRow> rows = PollAndOptimizeWatchdog(
+                            cfg, effectiveSkipCore0, allCoresMask, skipCore0Mask, affinityPtr, coreMasks.Count, out activeCount);
+
+                        UiTheme theme = UiCore.CurrentTheme;
+                        StringBuilder sb = new StringBuilder(6144);
+
+                        if (firstFrame || resized || !UiCore.TrueColorEnabled)
+                        {
+                            UiCore.BeginFrame(sb, 4, false);
+                            firstFrame = false;
+                        }
+                        else
+                        {
+                            HudLayout layout = UiCore.ComputeHudLayout(4, false);
+                            sb.Append(UiCore.CanvasBase());
+                            sb.Append("\u001b[H");
+                            for (int pt = 0; pt < layout.PadTop; pt++)
+                            {
+                                sb.Append(UiCore.CanvasEol());
+                            }
+                        }
+
+                        UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                        UiCore.AppendPanelRow(sb, theme,
+                            "  " + UiCore.Fg(UiCore.SEM_OK) + UiCore.CH_DOT + " " +
+                            UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "GAME WATCHDOG: ЖИВОЕ НАБЛЮДЕНИЕ (ОПРОС 2 СЕК.)" + UiCore.Normal());
+
+                        string affTag = effectiveSkipCore0
+                            ? string.Format("Обход Ядра 0: ВКЛ (C1..C{0})", coreMasks.Count - 1)
+                            : "Обход Ядра 0: ВЫКЛ";
+                        string subInfo = string.Format("  Приоритет: High  \u2022  {0}  \u2022  Активных: {1}  \u2022  {2}",
+                            affTag, activeCount, DateTime.Now.ToString("HH:mm:ss"));
+                        UiCore.AppendPanelRow(sb, theme, UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(subInfo, 80));
+                        UiCore.AppendHudBottom(sb, theme, "Esc / Q", "Остановить и выйти", "WATCHDOG LIVE");
+                        sb.Append(UiCore.CanvasEol());
+
+                        // Таблица Watchdog (внутренняя ширина 82: 1+18+1+7+1+10+1+10+1+10+1+19 = 80)
+                        List<string> tRows = new List<string>(rows.Count + 1);
+                        tRows.Add(
+                            " " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                            PadFixed("Процесс", 18) + " " +
+                            PadFixed("PID", 7) + " " +
+                            PadFixed("Приоритет", 10) + " " +
+                            PadFixed("Ядра", 10) + " " +
+                            PadFixed("ОЗУ", 10) + " " +
+                            PadFixed("Статус", 19));
+
+                        for (int i = 0; i < rows.Count; i++)
+                        {
+                            WatchdogRow r = rows[i];
+                            string pidStr = r.IsRunning && r.Pid > 0 ? r.Pid.ToString(CultureInfo.InvariantCulture) : "\u2014";
+                            Rgb nameCol = r.IsRunning ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
+                            Rgb dataCol = r.IsRunning ? UiCore.TEXT_PRIMARY : UiCore.TEXT_DIM;
+
+                            tRows.Add(
+                                " " + UiCore.Fg(nameCol) + PadFixed(UiCore.TruncatePlain(r.GameName, 18), 18) +
+                                " " + UiCore.Fg(dataCol) + PadFixed(pidStr, 7) +
+                                " " + UiCore.Fg(dataCol) + PadFixed(UiCore.TruncatePlain(r.PriorityText, 10), 10) +
+                                " " + UiCore.Fg(dataCol) + PadFixed(UiCore.TruncatePlain(r.CoresText, 10), 10) +
+                                " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(UiCore.TruncatePlain(r.RamText, 10), 10) +
+                                " " + (r.IsRunning ? UiCore.Bold() : "") + UiCore.Fg(r.StatusColor) + PadFixed(UiCore.TruncatePlain(r.StatusText, 19), 19) + UiCore.Normal());
+                        }
+                        UiCore.DrawStandaloneCard(sb, "МОНИТОРИНГ ПРОЦЕССОВ ИЗ games.txt", tRows, theme.Accent);
+
+                        sb.Append(UiCore.CanvasEol());
+                        sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+                        sb.Append(UiCore.LeftMargin() + "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                            "Наблюдение работает только пока открыт этот экран. Нажми Esc или Q для выхода.");
+                        sb.Append(UiCore.CanvasEol());
+
+                        if (UiCore.TrueColorEnabled)
+                        {
+                            sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+                            sb.Append("\u001b[J");
+                        }
+
+                        UiCore.FlushFrame(sb);
+
+                        if (Console.IsInputRedirected) return;
+                    }
+
+                    Thread.Sleep(100);
+                }
+            }
+            finally
+            {
+                if (cursorHidden) UiCore.ShowCursor();
+                UiCore.RestoreCanvasState();
+            }
+        }
+
+        static void MenuGameWatchdog()
+        {
+            List<ulong> coreMasks = NativeApi.GetPhysicalCoreMasks();
+            ulong allCoresMask = 0UL;
+            for (int i = 0; i < coreMasks.Count; i++) allCoresMask |= coreMasks[i];
+            ulong core0Mask = (coreMasks.Count > 0) ? coreMasks[0] : 0UL;
+            ulong skipCore0Mask = allCoresMask & ~core0Mask;
+            bool canSkipCore0 = (Environment.ProcessorCount <= 64 && coreMasks.Count >= 4 && skipCore0Mask != 0UL);
+
+            List<string> resultRows = new List<string>();
+
+            while (true)
+            {
+                WatchdogConfig cfg;
+                string cfgErr;
+                bool cfgOk = LoadWatchdogConfig(out cfg, out cfgErr);
+                if (!cfgOk)
+                {
+                    UiCore.BeginScreen("ИГРОВОЙ СТОРОЖ (GAME WATCHDOG И FSO)");
+                    UiCore.WriteLine("  [!] Ошибка безопасности/чтения games.txt: " + cfgErr, UiCore.SEM_ERR, true);
+                    Pause();
+                    return;
+                }
+
+                HashSet<string> runningNames = CaptureRunningProcessNames();
+
+                UiTheme theme = UiCore.CurrentTheme;
+                StringBuilder sb = new StringBuilder(6144);
+                UiCore.BeginFrame(sb, 4, false);
+
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                UiCore.AppendPanelRow(sb, theme,
+                    "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ИГРОВОЙ СТОРОЖ (GAME WATCHDOG) И НАСТРОЙКА FSO" + UiCore.Normal());
+
+                string affStatus;
+                if (!canSkipCore0)
+                {
+                    affStatus = (Environment.ProcessorCount > 64)
+                        ? "Обход Ядра 0: Н/Д (>64 потоков)"
+                        : string.Format("Обход Ядра 0: Н/Д ({0} физ. ядер, нужно >=4)", coreMasks.Count);
+                }
+                else
+                {
+                    affStatus = cfg.SkipCore0
+                        ? string.Format("Обход Ядра 0: ВКЛ (C1..C{0})", coreMasks.Count - 1)
+                        : "Обход Ядра 0: ВЫКЛ";
+                }
+                string metaLine = string.Format("  Игр в списке: {0}  \u2022  {1}", cfg.Games.Count, affStatus);
+                UiCore.AppendPanelRow(sb, theme, UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(metaLine, 80));
+                UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад в меню [7]", theme.Name);
+                sb.Append(UiCore.CanvasEol());
+
+                List<string> gRows = new List<string>();
+                if (cfg.Games.Count == 0)
+                {
+                    gRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Список games.txt пуст. Нажми [2], чтобы добавить игры (.exe).");
+                }
+                else
+                {
+                    gRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                        PadFixed("#", 5) + " " +
+                        PadFixed("Процесс (.exe)", 36) + " " +
+                        "Состояние сейчас");
+                    for (int i = 0; i < cfg.Games.Count; i++)
+                    {
+                        string gName = cfg.Games[i];
+                        bool isUp = runningNames.Contains(StripExeSuffix(gName));
+                        string idxStr = string.Format("[{0,2}]", i + 1);
+                        string stStr = isUp ? "[ЗАПУЩЕНА]" : "Ожидание...";
+                        Rgb stCol = isUp ? UiCore.SEM_OK : UiCore.TEXT_DIM;
+
+                        gRows.Add(
+                            "  " + UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(idxStr, 5) + UiCore.Normal() +
+                            " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(UiCore.TruncatePlain(gName, 36), 36) +
+                            " " + (isUp ? UiCore.Bold() : "") + UiCore.Fg(stCol) + stStr + UiCore.Normal());
+                    }
+                }
+                UiCore.DrawStandaloneCard(sb, "СПИСОК ИГР (ProgramData\\DerrtyOptimizer\\games.txt)", gRows, theme.Accent);
+
+                if (resultRows.Count > 0)
+                {
+                    sb.Append(UiCore.CanvasEol());
+                    UiCore.DrawStandaloneCard(sb, "РЕЗУЛЬТАТ", resultRows, theme.Accent);
+                }
+
+                UiCore.FlushFrame(sb);
+
+                string c0ToggleTag = !canSkipCore0 ? "[НЕДОСТУПНО]" : (cfg.SkipCore0 ? "[ВКЛ]" : "[ВЫКЛ]");
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Запуск живого наблюдения Watchdog (High Priority + Affinity)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Добавить игру (вручную .exe или из списка текущих процессов)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Удалить игру из списка", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[4]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Переключить \u00ABОбход Ядра 0 (Affinity)\u00BB  " + c0ToggleTag, UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[5]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Переключить FSO (DisableFullscreenOptimizations) для игры", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    [0] Назад в меню [7]", UiCore.TEXT_SECONDARY, false);
+
+                List<AdviceItem> tips = new List<AdviceItem>();
+                tips.Add(MakeTip("WATCHDOG", ConsoleColor.Green, "Без фоновых служб и скрытых процессов: сторож активен только пока открыт экран [1]. Ставит High (никогда RealTime), античиты защищены."));
+                tips.Add(MakeTip("FSO", ConsoleColor.Cyan, "Пункт [5] безопасно добавляет/удаляет DISABLEDXMAXIMIZEDWINDOWEDMODE в HKCU\\...\\Layers с сохранением прочих флагов и бэкапом в [10]."));
+                DrawAdviceBox("СОВЕТ", tips);
+
+                UiCore.WritePrompt("Выбор [0-5] | Esc \u2014 назад");
+                bool escaped;
+                string rawCh = ReadLineOrEsc(out escaped);
+                if (escaped || rawCh == null) return;
+                string ch = rawCh.Trim();
+                if (ch == "0") return;
+
+                resultRows.Clear();
+                if (ch == "1")
+                {
+                    RunGameWatchdogLive(cfg, coreMasks, canSkipCore0, allCoresMask, skipCore0Mask);
+                }
+                else if (ch == "2")
+                {
+                    HandleWatchdogAddGame(cfg, resultRows);
+                }
+                else if (ch == "3")
+                {
+                    HandleWatchdogRemoveGame(cfg, resultRows);
+                }
+                else if (ch == "4")
+                {
+                    if (!canSkipCore0)
+                    {
+                        string reason = (Environment.ProcessorCount > 64)
+                            ? "автотопология для >64 потоков не поддерживается"
+                            : string.Format("нужно минимум 4 физических ядра (обнаружено: {0})", coreMasks.Count);
+                        AddWatchdogResult(resultRows, UiCore.SEM_WARN, "[НЕДОСТУПНО] Обход Ядра 0: " + reason + ".");
+                    }
+                    else
+                    {
+                        cfg.SkipCore0 = !cfg.SkipCore0;
+                        string sErr;
+                        if (SaveWatchdogConfig(cfg, out sErr))
+                        {
+                            AddWatchdogResult(resultRows, UiCore.SEM_OK,
+                                "[OK] Обход Ядра 0 (Affinity) " + UiCore.CH_ARROW + " " + (cfg.SkipCore0 ? "[ВКЛ]" : "[ВЫКЛ]"));
+                        }
+                        else
+                        {
+                            cfg.SkipCore0 = !cfg.SkipCore0;
+                            AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + sErr);
+                        }
+                    }
+                }
+                else if (ch == "5")
+                {
+                    HandleWatchdogFsoMenu(cfg, resultRows);
+                }
             }
         }
 
