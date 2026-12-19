@@ -112,7 +112,7 @@ namespace DerrtyOptimizer
                 UiCore.WriteLine("  Это может занять 10-30 секунд...", UiCore.TEXT_SECONDARY, false);
 
                 string safeDrive = SystemDriveRoot.Replace("'", "");
-                string psArgs = "-NoProfile -Command \"$ErrorActionPreference='Stop'; $w=$null; " +
+                string psArgs = "-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; $w=$null; " +
                     "Enable-ComputerRestore -Drive '" + safeDrive + "'; " +
                     "Checkpoint-Computer -Description 'DERRTY Optimizer Backup' -RestorePointType 'MODIFY_SETTINGS' -WarningVariable w; " +
                     "if ($w -and $w.Count -gt 0) { Write-Output ('WARN:' + ($w -join ' ')); exit 2 }; " +
@@ -504,6 +504,8 @@ namespace DerrtyOptimizer
         {
             error = "";
             string tmpPath = null;
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
             try
             {
                 tmpPath = Path.Combine(BackupDir, "tmp_" + Path.GetRandomFileName() + ".dat");
@@ -546,6 +548,7 @@ namespace DerrtyOptimizer
                 {
                     try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
                 }
+                CriticalWorkRunning = prevCritical;
             }
         }
 
@@ -803,6 +806,41 @@ namespace DerrtyOptimizer
             return false;
         }
 
+        static string GetCurrentUserSidString()
+        {
+            try
+            {
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    if (id != null && id.User != null && !string.IsNullOrEmpty(id.User.Value))
+                    {
+                        return id.User.Value;
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        static string GetRegHiveTag(RegistryHive hive)
+        {
+            if (hive == RegistryHive.LocalMachine) return "HKLM";
+            string curSid = GetCurrentUserSidString();
+            return (curSid.Length > 0) ? ("HKCU:" + curSid) : "HKCU";
+        }
+
+        static bool IsValidBackupRegHiveTag(string tag)
+        {
+            if (string.IsNullOrEmpty(tag)) return false;
+            if (tag == "HKLM" || tag == "HKCU") return true;
+            if (tag.StartsWith("HKCU:", StringComparison.Ordinal))
+            {
+                string sid = tag.Substring(5);
+                return sid.Length > 0 && !HasInvalidBackupFieldChars(sid);
+            }
+            return false;
+        }
+
         static bool EnsureDynamicRegBackup(RegistryHive hive, string subKey, string valName, out string error)
         {
             List<RegSpec> single = new List<RegSpec>(1);
@@ -838,7 +876,7 @@ namespace DerrtyOptimizer
                     return false;
                 }
 
-                string hiveTag = (rs.Hive == RegistryHive.LocalMachine) ? "HKLM" : "HKCU";
+                string hiveTag = GetRegHiveTag(rs.Hive);
                 string key = hiveTag + "|" + rs.SubKey + "|" + rs.ValueName;
                 if (!dedup.Add(key)) continue;
 
@@ -883,14 +921,16 @@ namespace DerrtyOptimizer
             string vErr;
             if (!ValidateBackupFile(out lines, out hasSha, out vErr) || lines == null) return false;
 
-            string hiveTag = (hive == RegistryHive.LocalMachine) ? "HKLM" : "HKCU";
+            string hiveTag = GetRegHiveTag(hive);
             for (int i = 0; i < lines.Length; i++)
             {
                 string l = lines[i].Trim();
                 if (!l.StartsWith("REG|", StringComparison.Ordinal)) continue;
                 string[] parts = l.Split('|');
                 if (parts.Length != 6) continue;
-                if (parts[1].Equals(hiveTag, StringComparison.OrdinalIgnoreCase) &&
+                bool hiveMatches = parts[1].Equals(hiveTag, StringComparison.OrdinalIgnoreCase) ||
+                    (hive == RegistryHive.CurrentUser && parts[1].Equals("HKCU", StringComparison.OrdinalIgnoreCase));
+                if (hiveMatches &&
                     parts[2].Equals(subKey, StringComparison.OrdinalIgnoreCase) &&
                     parts[3].Equals(valName, StringComparison.OrdinalIgnoreCase))
                 {
@@ -919,25 +959,46 @@ namespace DerrtyOptimizer
 
             RefreshMsiState(d);
 
+            if (d.MsiReadError)
+            {
+                error = "не удалось прочитать исходное значение MSISupported (ошибка доступа/чтения)";
+                return false;
+            }
+            if (d.MsiValueUnsupported)
+            {
+                error = "нестандартный тип или значение MSISupported";
+                return false;
+            }
             string msiStr;
-            if (d.MsiValue == -1) msiStr = "ABSENT";
+            if (!d.HasMsiValue) msiStr = "ABSENT";
             else if (d.MsiValue == 0 || d.MsiValue == 1) msiStr = d.MsiValue.ToString(CultureInfo.InvariantCulture);
             else
             {
-                error = "нестандартное исходное значение MSISupported";
+                error = "нестандартный тип или значение MSISupported";
                 return false;
             }
 
+            if (d.PriorityReadError)
+            {
+                error = "не удалось прочитать исходное значение DevicePriority (ошибка доступа/чтения)";
+                return false;
+            }
+            if (d.PriorityUnsupported)
+            {
+                error = "нестандартный тип или значение DevicePriority";
+                return false;
+            }
             string prioStr;
-            if (d.Priority == -1) prioStr = "ABSENT";
+            if (!d.HasPriority) prioStr = "ABSENT";
             else if (d.Priority >= 0 && d.Priority <= 3) prioStr = d.Priority.ToString(CultureInfo.InvariantCulture);
             else
             {
-                error = "нестандартное исходное значение DevicePriority";
+                error = "нестандартный тип или значение DevicePriority";
                 return false;
             }
 
-            bool affinitySupported = !d.DevicePolicyUnsupported &&
+            bool affinitySupported = !d.AffinityReadError &&
+                                     !d.DevicePolicyUnsupported &&
                                      !d.AffinityMaskUnsupported &&
                                      (!d.HasDevicePolicy || d.DevicePolicy >= 0);
 
@@ -945,7 +1006,9 @@ namespace DerrtyOptimizer
             {
                 if (forAffinity)
                 {
-                    error = "нестандартное исходное значение DevicePolicy/AssignmentSetOverride";
+                    error = d.AffinityReadError
+                        ? "не удалось прочитать исходные значения DevicePolicy/AssignmentSetOverride (ошибка доступа/чтения)"
+                        : "нестандартный тип или значение DevicePolicy/AssignmentSetOverride";
                     return false;
                 }
 
@@ -974,6 +1037,8 @@ namespace DerrtyOptimizer
         {
             error = "";
             string tmpPath = null;
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
             try
             {
                 if (!EnsureBackupDirReady(out error)) return false;
@@ -1102,9 +1167,10 @@ namespace DerrtyOptimizer
                 for (int i = 0; i < ManagedRegSpecs.Length; i++)
                 {
                     RegSpec rs = ManagedRegSpecs[i];
-                    string hiveTag = (rs.Hive == RegistryHive.LocalMachine) ? "HKLM" : "HKCU";
+                    string hiveTag = GetRegHiveTag(rs.Hive);
                     string key = hiveTag + "|" + rs.SubKey + "|" + rs.ValueName;
                     if (existingRegKeys.Contains(key)) continue;
+                    if (rs.Hive == RegistryHive.CurrentUser && existingRegKeys.Contains("HKCU|" + rs.SubKey + "|" + rs.ValueName)) continue;
 
                     string kindStr, valStr;
                     RegReadStatus st = TryReadRegTyped(rs.Hive, rs.SubKey, rs.ValueName, out kindStr, out valStr);
@@ -1116,9 +1182,15 @@ namespace DerrtyOptimizer
                     {
                         dataLines.Add(string.Format("REG|{0}|{1}|{2}|ABSENT|", hiveTag, rs.SubKey, rs.ValueName));
                     }
+                    else if (st == RegReadStatus.Unsupported)
+                    {
+                        error = "нестандартный тип исходного значения реестра (" + rs.ValueName + ")";
+                        return false;
+                    }
                     else
                     {
-                        dataLines.Add(string.Format("REG|{0}|{1}|{2}|SKIP|", hiveTag, rs.SubKey, rs.ValueName));
+                        error = "не удалось прочитать исходное значение реестра (" + rs.ValueName + ")";
+                        return false;
                     }
                     existingRegKeys.Add(key);
                     entryCount++;
@@ -1132,9 +1204,14 @@ namespace DerrtyOptimizer
                         string regLine = pendingRegLines[i];
                         if (string.IsNullOrEmpty(regLine)) continue;
                         string[] rParts = regLine.Split('|');
-                        if (rParts.Length == 6 && rParts[0] == "REG" && (rParts[1] == "HKLM" || rParts[1] == "HKCU"))
+                        if (rParts.Length == 6 && rParts[0] == "REG" && IsValidBackupRegHiveTag(rParts[1]))
                         {
                             string rKey = rParts[1] + "|" + rParts[2] + "|" + rParts[3];
+                            if (rParts[1].StartsWith("HKCU:", StringComparison.Ordinal) &&
+                                existingRegKeys.Contains("HKCU|" + rParts[2] + "|" + rParts[3]))
+                            {
+                                continue;
+                            }
                             if (existingRegKeys.Add(rKey))
                             {
                                 dataLines.Add(regLine);
@@ -1219,6 +1296,7 @@ namespace DerrtyOptimizer
                 {
                     try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
                 }
+                CriticalWorkRunning = prevCritical;
             }
         }
 
@@ -1240,170 +1318,228 @@ namespace DerrtyOptimizer
                 return;
             }
 
-            for (int i = 0; i < lines.Length; i++)
+            string curUserSid = GetCurrentUserSidString();
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
+            try
             {
-                string l = lines[i].Trim();
-                if (l.StartsWith("SCHEME|"))
+                for (int i = 0; i < lines.Length; i++)
                 {
-                    Guid g;
-                    if (Guid.TryParse(l.Substring(7).Trim(), out g))
+                    string l = lines[i].Trim();
+                    if (l.StartsWith("SCHEME|"))
                     {
-                        legacyScheme = g;
-                        hasLegacyScheme = true;
-                    }
-                    else
-                    {
-                        errors++;
-                    }
-                    break;
-                }
-            }
-
-            if (!hasLegacyScheme)
-            {
-                hasLegacyScheme = TryGetActiveSchemeGuid(out legacyScheme);
-            }
-
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string line = lines[i].Trim();
-                if (line.Length == 0 || line.StartsWith("META|") || line.StartsWith("SCHEME|") || line.StartsWith("END|")) continue;
-
-                string[] parts = line.Split('|');
-                try
-                {
-                    if (parts[0] == "PWR" && (parts.Length == 5 || parts.Length == 4))
-                    {
-                        Guid targetScheme;
-                        Guid subG, setG;
-                        string rawVal;
-
-                        if (parts.Length == 5)
+                        Guid g;
+                        if (Guid.TryParse(l.Substring(7).Trim(), out g))
                         {
-                            if (!Guid.TryParse(parts[1], out targetScheme) || !Guid.TryParse(parts[2], out subG) || !Guid.TryParse(parts[3], out setG))
+                            legacyScheme = g;
+                            hasLegacyScheme = true;
+                        }
+                        else
+                        {
+                            errors++;
+                        }
+                        break;
+                    }
+                }
+
+                if (!hasLegacyScheme)
+                {
+                    hasLegacyScheme = TryGetActiveSchemeGuid(out legacyScheme);
+                }
+
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0 || line.StartsWith("META|") || line.StartsWith("SCHEME|") || line.StartsWith("END|")) continue;
+
+                    string[] parts = line.Split('|');
+                    try
+                    {
+                        if (parts[0] == "PWR" && (parts.Length == 5 || parts.Length == 4))
+                        {
+                            Guid targetScheme;
+                            Guid subG, setG;
+                            string rawVal;
+
+                            if (parts.Length == 5)
+                            {
+                                if (!Guid.TryParse(parts[1], out targetScheme) || !Guid.TryParse(parts[2], out subG) || !Guid.TryParse(parts[3], out setG))
+                                {
+                                    errors++;
+                                    continue;
+                                }
+                                rawVal = parts[4];
+                            }
+                            else
+                            {
+                                if (!hasLegacyScheme || !Guid.TryParse(parts[1], out subG) || !Guid.TryParse(parts[2], out setG))
+                                {
+                                    errors++;
+                                    continue;
+                                }
+                                targetScheme = legacyScheme;
+                                rawVal = parts[3];
+                            }
+
+                            if (!IsAllowedPowerSpec(subG, setG)) { errors++; continue; }
+                            if (rawVal == "SKIP" || rawVal == "ABSENT") continue;
+                            if (!PowerSchemeExists(targetScheme)) continue;
+
+                            uint pVal;
+                            if (uint.TryParse(rawVal, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out pVal))
+                            {
+                                WritePowerAcOrThrow(targetScheme, subG, setG, pVal);
+                                restored++;
+                                anyPowerRestored = true;
+                            }
+                            else
                             {
                                 errors++;
-                                continue;
                             }
-                            rawVal = parts[4];
                         }
-                        else
+                        else if (parts[0] == "REG" && parts.Length == 6)
                         {
-                            if (!hasLegacyScheme || !Guid.TryParse(parts[1], out subG) || !Guid.TryParse(parts[2], out setG))
+                            RegistryHive hive;
+                            if (parts[1] == "HKLM") hive = RegistryHive.LocalMachine;
+                            else if (parts[1] == "HKCU") hive = RegistryHive.CurrentUser;
+                            else if (parts[1].StartsWith("HKCU:", StringComparison.Ordinal))
+                            {
+                                string entrySid = parts[1].Substring(5);
+                                if (entrySid.Length == 0 || !entrySid.Equals(curUserSid, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    continue;
+                                }
+                                hive = RegistryHive.CurrentUser;
+                            }
+                            else { errors++; continue; }
+
+                            string subKey = parts[2];
+                            string valName = parts[3];
+                            string kindStr = parts[4];
+                            string valData = parts[5];
+
+                            if (!IsAllowedRegSpec(hive, subKey, valName)) { errors++; continue; }
+                            if (kindStr == "SKIP") continue;
+                            if (IsDynamicHardwareRegKey(hive, subKey) && !RegKeyExists(hive, subKey)) continue;
+
+                            if (kindStr == "ABSENT")
+                            {
+                                DeleteRegValue(hive, subKey, valName);
+                                restored++;
+                            }
+                            else if (kindStr == "DWord")
+                            {
+                                int iv;
+                                if (int.TryParse(valData, NumberStyles.Integer, CultureInfo.InvariantCulture, out iv))
+                                {
+                                    SetRegInt(hive, subKey, valName, iv);
+                                    restored++;
+                                }
+                                else errors++;
+                            }
+                            else if (kindStr == "QWord")
+                            {
+                                long lv;
+                                if (long.TryParse(valData, NumberStyles.Integer, CultureInfo.InvariantCulture, out lv))
+                                {
+                                    SetRegQWord(hive, subKey, valName, lv);
+                                    restored++;
+                                }
+                                else errors++;
+                            }
+                            else if (kindStr == "StringB64" || kindStr == "ExpandStringB64")
+                            {
+                                string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(valData));
+                                RegistryValueKind rk = (kindStr == "ExpandStringB64") ? RegistryValueKind.ExpandString : RegistryValueKind.String;
+                                SetRegStrKind(hive, subKey, valName, decoded, rk);
+                                restored++;
+                            }
+                            else if (kindStr == "BinaryB64")
+                            {
+                                byte[] rawBytes = Convert.FromBase64String(valData);
+                                using (RegistryKey root = OpenBase(hive))
+                                using (RegistryKey k = root.CreateSubKey(subKey))
+                                {
+                                    if (k != null) k.SetValue(valName, rawBytes, RegistryValueKind.Binary);
+                                }
+                                restored++;
+                            }
+                            else
                             {
                                 errors++;
-                                continue;
                             }
-                            targetScheme = legacyScheme;
-                            rawVal = parts[3];
                         }
-
-                        if (!IsAllowedPowerSpec(subG, setG)) { errors++; continue; }
-                        if (rawVal == "SKIP" || rawVal == "ABSENT") continue;
-                        if (!PowerSchemeExists(targetScheme)) continue;
-
-                        uint pVal;
-                        if (uint.TryParse(rawVal, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out pVal))
+                        else if (parts[0] == "MSI" && (parts.Length == 4 || parts.Length == 6))
                         {
-                            WritePowerAcOrThrow(targetScheme, subG, setG, pVal);
-                            restored++;
-                            anyPowerRestored = true;
-                        }
-                        else
-                        {
-                            errors++;
-                        }
-                    }
-                    else if (parts[0] == "REG" && parts.Length == 6)
-                    {
-                        RegistryHive hive;
-                        if (parts[1] == "HKLM") hive = RegistryHive.LocalMachine;
-                        else if (parts[1] == "HKCU") hive = RegistryHive.CurrentUser;
-                        else { errors++; continue; }
-
-                        string subKey = parts[2];
-                        string valName = parts[3];
-                        string kindStr = parts[4];
-                        string valData = parts[5];
-
-                        if (!IsAllowedRegSpec(hive, subKey, valName)) { errors++; continue; }
-                        if (kindStr == "SKIP") continue;
-                        if (IsDynamicHardwareRegKey(hive, subKey) && !RegKeyExists(hive, subKey)) continue;
-
-                        if (kindStr == "ABSENT")
-                        {
-                            DeleteRegValue(hive, subKey, valName);
-                            restored++;
-                        }
-                        else if (kindStr == "DWord")
-                        {
-                            int iv;
-                            if (int.TryParse(valData, NumberStyles.Integer, CultureInfo.InvariantCulture, out iv))
+                            if (!IsValidMsiInstanceId(parts[1]))
                             {
-                                SetRegInt(hive, subKey, valName, iv);
-                                restored++;
+                                errors++;
                             }
-                            else errors++;
-                        }
-                        else if (kindStr == "QWord")
-                        {
-                            long lv;
-                            if (long.TryParse(valData, NumberStyles.Integer, CultureInfo.InvariantCulture, out lv))
+                            else
                             {
-                                SetRegQWord(hive, subKey, valName, lv);
-                                restored++;
+                                bool hasAff = (parts.Length == 6);
+                                string origPolicy = hasAff ? parts[4] : null;
+                                string origMaskHex = hasAff ? parts[5] : null;
+                                RestoreMsiEntry(parts[1], parts[2], parts[3], hasAff, origPolicy, origMaskHex, ref restored, ref errors, ref msiMissing);
                             }
-                            else errors++;
-                        }
-                        else if (kindStr == "StringB64" || kindStr == "ExpandStringB64")
-                        {
-                            string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(valData));
-                            RegistryValueKind rk = (kindStr == "ExpandStringB64") ? RegistryValueKind.ExpandString : RegistryValueKind.String;
-                            SetRegStrKind(hive, subKey, valName, decoded, rk);
-                            restored++;
                         }
                         else
                         {
                             errors++;
                         }
                     }
-                    else if (parts[0] == "MSI" && (parts.Length == 4 || parts.Length == 6))
-                    {
-                        if (!IsValidMsiInstanceId(parts[1]))
-                        {
-                            errors++;
-                        }
-                        else
-                        {
-                            bool hasAff = (parts.Length == 6);
-                            string origPolicy = hasAff ? parts[4] : null;
-                            string origMaskHex = hasAff ? parts[5] : null;
-                            RestoreMsiEntry(parts[1], parts[2], parts[3], hasAff, origPolicy, origMaskHex, ref restored, ref errors, ref msiMissing);
-                        }
-                    }
-                    else
+                    catch
                     {
                         errors++;
                     }
                 }
-                catch
-                {
-                    errors++;
-                }
-            }
 
-            if (anyPowerRestored)
+                if (anyPowerRestored)
+                {
+                    Guid curScheme;
+                    if (TryGetActiveSchemeGuid(out curScheme))
+                    {
+                        if (!TryApplyActiveScheme(curScheme))
+                        {
+                            errors++;
+                        }
+                    }
+                }
+                NotifyThemeChanged();
+            }
+            finally
             {
-                Guid curScheme;
-                if (TryGetActiveSchemeGuid(out curScheme))
+                CriticalWorkRunning = prevCritical;
+            }
+        }
+
+        static bool WriteMsiAffinityRestoreValue(string id, bool affinityKeyExists, string valName, object valData, RegistryValueKind kind)
+        {
+            using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+            {
+                if (affinityKeyExists)
                 {
-                    if (!TryApplyActiveScheme(curScheme))
+                    using (RegistryKey affExisting = root.OpenSubKey(MsiAffinityKey(id), true))
                     {
-                        errors++;
+                        if (affExisting != null)
+                        {
+                            affExisting.SetValue(valName, valData, kind);
+                            return true;
+                        }
+                    }
+                }
+
+                using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                {
+                    if (dp == null) return false;
+                    using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
+                    {
+                        if (aff == null) return false;
+                        aff.SetValue(valName, valData, kind);
+                        return true;
                     }
                 }
             }
-            NotifyThemeChanged();
         }
 
         static void RestoreMsiEntry(
@@ -1425,24 +1561,40 @@ namespace DerrtyOptimizer
 
             try
             {
-                if (origMsi == "ABSENT" || origMsi == "0" || origMsi == "1")
+                if (origMsi == "ABSENT")
                 {
-                    if (RegKeyExists(RegistryHive.LocalMachine, MsiPropsKey(id)))
+                    bool msiKeyExists;
+                    int curMsi;
+                    RegReadStatus msiSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiPropsKey(id), "MSISupported", out msiKeyExists, out curMsi);
+                    if (msiSt != RegReadStatus.NotFound)
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiPropsKey(id), true))
                         {
                             if (k != null)
                             {
-                                if (origMsi == "ABSENT")
-                                {
-                                    k.DeleteValue("MSISupported", false);
-                                }
-                                else
-                                {
-                                    int mv = (origMsi == "1") ? 1 : 0;
-                                    k.SetValue("MSISupported", mv, RegistryValueKind.DWord);
-                                }
+                                k.DeleteValue("MSISupported", false);
+                                restored++;
+                            }
+                        }
+                    }
+                }
+                else if (origMsi == "0" || origMsi == "1")
+                {
+                    int mv = (origMsi == "1") ? 1 : 0;
+                    bool msiKeyExists;
+                    int curMsi;
+                    RegReadStatus msiSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiPropsKey(id), "MSISupported", out msiKeyExists, out curMsi);
+                    bool alreadyMatches = (msiSt == RegReadStatus.Found && curMsi == mv);
+                    bool branchMissing = (msiSt == RegReadStatus.NotFound && !msiKeyExists);
+                    if (!alreadyMatches && !branchMissing)
+                    {
+                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
+                        using (RegistryKey k = root.OpenSubKey(MsiPropsKey(id), true))
+                        {
+                            if (k != null)
+                            {
+                                k.SetValue("MSISupported", mv, RegistryValueKind.DWord);
                                 restored++;
                             }
                         }
@@ -1462,7 +1614,10 @@ namespace DerrtyOptimizer
             {
                 if (origPrio == "ABSENT")
                 {
-                    if (RegKeyExists(RegistryHive.LocalMachine, MsiAffinityKey(id)))
+                    bool prioKeyExists;
+                    int curPrio;
+                    RegReadStatus prioSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiAffinityKey(id), "DevicePriority", out prioKeyExists, out curPrio);
+                    if (prioSt != RegReadStatus.NotFound)
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
@@ -1480,23 +1635,14 @@ namespace DerrtyOptimizer
                     int pv;
                     if (int.TryParse(origPrio, NumberStyles.Integer, CultureInfo.InvariantCulture, out pv) && pv >= 0 && pv <= 3)
                     {
-                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
-                        using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                        bool prioKeyExists;
+                        int curPrio;
+                        RegReadStatus prioSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiAffinityKey(id), "DevicePriority", out prioKeyExists, out curPrio);
+                        if (!(prioSt == RegReadStatus.Found && curPrio == pv))
                         {
-                            if (dp != null)
+                            if (WriteMsiAffinityRestoreValue(id, prioKeyExists, "DevicePriority", pv, RegistryValueKind.DWord))
                             {
-                                using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
-                                {
-                                    if (aff != null)
-                                    {
-                                        aff.SetValue("DevicePriority", pv, RegistryValueKind.DWord);
-                                        restored++;
-                                    }
-                                    else
-                                    {
-                                        errors++;
-                                    }
-                                }
+                                restored++;
                             }
                             else
                             {
@@ -1521,7 +1667,10 @@ namespace DerrtyOptimizer
             {
                 if (origPolicy == "ABSENT")
                 {
-                    if (RegKeyExists(RegistryHive.LocalMachine, MsiAffinityKey(id)))
+                    bool polKeyExists;
+                    int curPol;
+                    RegReadStatus polSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiAffinityKey(id), "DevicePolicy", out polKeyExists, out curPol);
+                    if (polSt != RegReadStatus.NotFound)
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
@@ -1539,23 +1688,14 @@ namespace DerrtyOptimizer
                     int pol;
                     if (int.TryParse(origPolicy, NumberStyles.Integer, CultureInfo.InvariantCulture, out pol) && pol >= 0)
                     {
-                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
-                        using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                        bool polKeyExists;
+                        int curPol;
+                        RegReadStatus polSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiAffinityKey(id), "DevicePolicy", out polKeyExists, out curPol);
+                        if (!(polSt == RegReadStatus.Found && curPol == pol))
                         {
-                            if (dp != null)
+                            if (WriteMsiAffinityRestoreValue(id, polKeyExists, "DevicePolicy", pol, RegistryValueKind.DWord))
                             {
-                                using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
-                                {
-                                    if (aff != null)
-                                    {
-                                        aff.SetValue("DevicePolicy", pol, RegistryValueKind.DWord);
-                                        restored++;
-                                    }
-                                    else
-                                    {
-                                        errors++;
-                                    }
-                                }
+                                restored++;
                             }
                             else
                             {
@@ -1578,7 +1718,10 @@ namespace DerrtyOptimizer
             {
                 if (origMaskHex == "ABSENT")
                 {
-                    if (RegKeyExists(RegistryHive.LocalMachine, MsiAffinityKey(id)))
+                    bool maskKeyExists;
+                    ulong curMask;
+                    RegReadStatus maskSt = TryReadRegBinaryMask(RegistryHive.LocalMachine, MsiAffinityKey(id), "AssignmentSetOverride", out maskKeyExists, out curMask);
+                    if (maskSt != RegReadStatus.NotFound)
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
@@ -1596,23 +1739,14 @@ namespace DerrtyOptimizer
                     ulong origMask;
                     if (ulong.TryParse(origMaskHex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out origMask))
                     {
-                        using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
-                        using (RegistryKey dp = root.OpenSubKey(MsiDevParamsKey(id), true))
+                        bool maskKeyExists;
+                        ulong curMask;
+                        RegReadStatus maskSt = TryReadRegBinaryMask(RegistryHive.LocalMachine, MsiAffinityKey(id), "AssignmentSetOverride", out maskKeyExists, out curMask);
+                        if (!(maskSt == RegReadStatus.Found && curMask == origMask))
                         {
-                            if (dp != null)
+                            if (WriteMsiAffinityRestoreValue(id, maskKeyExists, "AssignmentSetOverride", BitConverter.GetBytes(origMask), RegistryValueKind.Binary))
                             {
-                                using (RegistryKey aff = dp.CreateSubKey(@"Interrupt Management\Affinity Policy"))
-                                {
-                                    if (aff != null)
-                                    {
-                                        aff.SetValue("AssignmentSetOverride", BitConverter.GetBytes(origMask), RegistryValueKind.Binary);
-                                        restored++;
-                                    }
-                                    else
-                                    {
-                                        errors++;
-                                    }
-                                }
+                                restored++;
                             }
                             else
                             {
@@ -1713,6 +1847,23 @@ namespace DerrtyOptimizer
             return IsValidNicClassSubKey(subKey) || IsValidTcpInterfaceSubKey(subKey);
         }
 
+        static bool IsAllowedStartupApprovedSubKey(RegistryHive hive, string subKey)
+        {
+            if (string.IsNullOrEmpty(subKey)) return false;
+            if (hive == RegistryHive.CurrentUser)
+            {
+                return subKey.Equals(REG_STARTUP_APPROVED_RUN, StringComparison.OrdinalIgnoreCase) ||
+                       subKey.Equals(REG_STARTUP_APPROVED_FLD_CU, StringComparison.OrdinalIgnoreCase);
+            }
+            if (hive == RegistryHive.LocalMachine)
+            {
+                return subKey.Equals(REG_STARTUP_APPROVED_RUN_LM, StringComparison.OrdinalIgnoreCase) ||
+                       subKey.Equals(REG_STARTUP_APPROVED_RUN32, StringComparison.OrdinalIgnoreCase) ||
+                       subKey.Equals(REG_STARTUP_APPROVED_FLD_LM, StringComparison.OrdinalIgnoreCase);
+            }
+            return false;
+        }
+
         static bool IsAllowedRegSpec(RegistryHive hive, string subKey, string valName)
         {
             for (int i = 0; i < ManagedRegSpecs.Length; i++)
@@ -1728,6 +1879,7 @@ namespace DerrtyOptimizer
             {
                 if (IsValidNicClassSubKey(subKey) && IsManagedNicParam(valName)) return true;
                 if (IsValidTcpInterfaceSubKey(subKey) && IsManagedTcpParam(valName)) return true;
+                if (IsAllowedStartupApprovedSubKey(hive, subKey) && !HasInvalidBackupFieldChars(valName)) return true;
             }
             else if (hive == RegistryHive.CurrentUser)
             {
@@ -1737,6 +1889,7 @@ namespace DerrtyOptimizer
                 {
                     return true;
                 }
+                if (IsAllowedStartupApprovedSubKey(hive, subKey) && !HasInvalidBackupFieldChars(valName)) return true;
             }
             return false;
         }

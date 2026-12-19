@@ -302,7 +302,7 @@ namespace DerrtyOptimizer
             }
         }
 
-        private static bool TryEnablePrivilege(string privilegeName, out int win32Err)
+        private static bool TryEnablePrivilege(string privilegeName, bool enable, out int win32Err)
         {
             win32Err = 0;
             IntPtr tokenHandle = IntPtr.Zero;
@@ -324,7 +324,7 @@ namespace DerrtyOptimizer
                 TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
                 tp.PrivilegeCount = 1u;
                 tp.Privilege.Luid = luid;
-                tp.Privilege.Attributes = SE_PRIVILEGE_ENABLED;
+                tp.Privilege.Attributes = enable ? SE_PRIVILEGE_ENABLED : 0u;
 
                 if (!AdjustTokenPrivileges(tokenHandle, false, ref tp, 0u, IntPtr.Zero, IntPtr.Zero))
                 {
@@ -354,16 +354,17 @@ namespace DerrtyOptimizer
             }
         }
 
-        private static bool TryQueryMemoryListBuffer(int elementCount, out UIntPtr[] buffer, out int ntStatus)
+        private static bool TryQueryMemoryListBuffer(int elementCount, out UIntPtr[] buffer, out int ntStatus, out int retLen)
         {
             buffer = null;
             ntStatus = -1;
+            retLen = 0;
+            if (elementCount <= 0) return false;
             int byteSize = elementCount * UIntPtr.Size;
             IntPtr raw = IntPtr.Zero;
             try
             {
                 raw = Marshal.AllocHGlobal(byteSize);
-                int retLen;
                 ntStatus = NtQuerySystemInformation(SYSTEM_MEMORY_LIST_INFORMATION, raw, byteSize, out retLen);
                 if (ntStatus != 0) return false;
 
@@ -399,15 +400,27 @@ namespace DerrtyOptimizer
         {
             try
             {
-                int privErr;
-                TryEnablePrivilege("SeProfileSingleProcessPrivilege", out privErr);
-
                 UIntPtr[] buf;
                 int status;
-                bool ok = TryQueryMemoryListBuffer(22, out buf, out status);
+                int retLen;
+                bool ok = TryQueryMemoryListBuffer(22, out buf, out status, out retLen);
                 if (!ok && status == STATUS_INFO_LENGTH_MISMATCH)
                 {
-                    ok = TryQueryMemoryListBuffer(21, out buf, out status);
+                    int elemSize = UIntPtr.Size;
+                    if (retLen >= 13 * elemSize && retLen <= 4096)
+                    {
+                        int reqCount = retLen / elemSize;
+                        if (reqCount >= 13 && reqCount != 22)
+                        {
+                            int retLen2;
+                            ok = TryQueryMemoryListBuffer(reqCount, out buf, out status, out retLen2);
+                        }
+                    }
+                    if (!ok && status == STATUS_INFO_LENGTH_MISMATCH && retLen != 21 * elemSize)
+                    {
+                        int retLen3;
+                        ok = TryQueryMemoryListBuffer(21, out buf, out status, out retLen3);
+                    }
                 }
                 if (!ok || buf == null || buf.Length < 13)
                 {
@@ -431,14 +444,16 @@ namespace DerrtyOptimizer
         public static bool PurgeStandbyList(out string error)
         {
             error = "";
+            bool privEnabled = false;
             try
             {
                 int privErr;
-                if (!TryEnablePrivilege("SeProfileSingleProcessPrivilege", out privErr))
+                if (!TryEnablePrivilege("SeProfileSingleProcessPrivilege", true, out privErr))
                 {
                     error = "не удалось активировать привилегию SeProfileSingleProcessPrivilege (код " + privErr + ")";
                     return false;
                 }
+                privEnabled = true;
 
                 int cmd = MEMORY_PURGE_STANDBY_LIST;
                 int status = NtSetSystemInformation(SYSTEM_MEMORY_LIST_INFORMATION, ref cmd, 4);
@@ -454,6 +469,14 @@ namespace DerrtyOptimizer
             {
                 error = ex.Message;
                 return false;
+            }
+            finally
+            {
+                if (privEnabled)
+                {
+                    int dummyErr;
+                    TryEnablePrivilege("SeProfileSingleProcessPrivilege", false, out dummyErr);
+                }
             }
         }
     }
@@ -543,6 +566,9 @@ namespace DerrtyOptimizer
 
         [DllImport("powrprof.dll")]
         static extern uint PowerReadSettingAttributes(ref Guid SubGroupGuid, ref Guid PowerSettingGuid);
+
+        [DllImport("powrprof.dll")]
+        static extern uint PowerReadSettingAttributes(IntPtr SubGroupGuid, ref Guid PowerSettingGuid);
 
         [DllImport("powrprof.dll")]
         static extern uint PowerWriteSettingAttributes(ref Guid SubGroupGuid, ref Guid PowerSettingGuid, uint Attributes);

@@ -5,6 +5,8 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -133,6 +135,7 @@ namespace DerrtyOptimizer
 
         static volatile bool BenchRunning = false;
         static volatile bool BenchCancelled = false;
+        static volatile bool CriticalWorkRunning = false;
 
         const string SUB_USB_STR   = "2a737441-1930-4402-8d77-b2bebba308a3";
         const string SET_USB_STR   = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226";
@@ -242,11 +245,28 @@ namespace DerrtyOptimizer
                     BenchCancelled = true;
                     e.Cancel = true;
                 }
+                else if (CriticalWorkRunning)
+                {
+                    e.Cancel = true;
+                }
                 else
                 {
                     UiCore.ResetForExit();
                 }
             };
+
+            if (Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess)
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  [!] Запущена 32-битная сборка на 64-битной Windows (WOW64).", UiCore.SEM_ERR, true);
+                UiCore.WriteLine("      Собери Optimizer.exe с флагом /platform:x64 (через build.bat).", UiCore.TEXT_SECONDARY, false);
+                if (!Console.IsInputRedirected)
+                {
+                    ReadKeyFiltered();
+                }
+                UiCore.ResetForExit();
+                return;
+            }
 
             if (!IsAdmin())
             {
@@ -266,7 +286,13 @@ namespace DerrtyOptimizer
             try
             {
                 bool createdNew;
-                instanceMutex = new Mutex(true, @"Global\DerrtyOptimizer_SingleInstance_v2", out createdNew);
+                MutexSecurity msec = new MutexSecurity();
+                SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                msec.AddAccessRule(new MutexAccessRule(admins, MutexRights.FullControl, AccessControlType.Allow));
+                msec.AddAccessRule(new MutexAccessRule(system, MutexRights.FullControl, AccessControlType.Allow));
+
+                instanceMutex = new Mutex(true, @"Global\DerrtyOptimizer_SingleInstance_v2", out createdNew, msec);
                 if (createdNew)
                 {
                     mutexOwned = true;
@@ -282,6 +308,14 @@ namespace DerrtyOptimizer
                         mutexOwned = true;
                     }
                 }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                mutexOwned = false;
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                mutexOwned = false;
             }
             catch
             {
@@ -1245,6 +1279,7 @@ namespace DerrtyOptimizer
                     psi.EnvironmentVariables["PSModulePath"] = SystemPsModulesDir;
                 }
 
+                object bufLock = new object();
                 StringBuilder outBuf = new StringBuilder();
                 StringBuilder errBuf = new StringBuilder();
                 using (Process p = Process.Start(psi))
@@ -1252,11 +1287,23 @@ namespace DerrtyOptimizer
                     if (p == null) return "";
                     p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
                     {
-                        if (e.Data != null) outBuf.AppendLine(e.Data);
+                        if (e.Data != null)
+                        {
+                            lock (bufLock)
+                            {
+                                outBuf.AppendLine(e.Data);
+                            }
+                        }
                     };
                     p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
                     {
-                        if (e.Data != null) errBuf.AppendLine(e.Data);
+                        if (e.Data != null)
+                        {
+                            lock (bufLock)
+                            {
+                                errBuf.AppendLine(e.Data);
+                            }
+                        }
                     };
                     p.BeginOutputReadLine();
                     p.BeginErrorReadLine();
@@ -1267,14 +1314,20 @@ namespace DerrtyOptimizer
                         try { p.WaitForExit(2000); } catch { }
                         try { p.CancelOutputRead(); } catch { }
                         try { p.CancelErrorRead(); } catch { }
-                        stdErr = errBuf.ToString();
-                        return outBuf.ToString();
+                        lock (bufLock)
+                        {
+                            stdErr = errBuf.ToString();
+                            return outBuf.ToString();
+                        }
                     }
 
                     p.WaitForExit();
                     exitCode = p.ExitCode;
-                    stdErr = errBuf.ToString();
-                    return outBuf.ToString();
+                    lock (bufLock)
+                    {
+                        stdErr = errBuf.ToString();
+                        return outBuf.ToString();
+                    }
                 }
             }
             catch { return ""; }
@@ -1295,6 +1348,8 @@ namespace DerrtyOptimizer
 
         static void RunLive(string exePath, string args)
         {
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(exePath, args);
@@ -1313,6 +1368,10 @@ namespace DerrtyOptimizer
             {
                 UiCore.RestoreCanvasState();
                 UiCore.WriteLine("  Ошибка запуска " + Path.GetFileName(exePath) + ": " + ex.Message, UiCore.SEM_ERR, true);
+            }
+            finally
+            {
+                CriticalWorkRunning = prevCritical;
             }
         }
 
@@ -1367,10 +1426,123 @@ namespace DerrtyOptimizer
                         valStr = Convert.ToBase64String(Encoding.UTF8.GetBytes(v.ToString() ?? ""));
                         return RegReadStatus.Found;
                     }
+                    if (kind == RegistryValueKind.Binary)
+                    {
+                        byte[] bytes = v as byte[];
+                        if (bytes == null) return RegReadStatus.Error;
+                        kindStr = "BinaryB64";
+                        valStr = Convert.ToBase64String(bytes);
+                        return RegReadStatus.Found;
+                    }
                     return RegReadStatus.Unsupported;
                 }
             }
             catch { return RegReadStatus.Error; }
+        }
+
+        static RegReadStatus TryReadRegDWord(RegistryHive hive, string sub, string name, out bool keyExists, out int value)
+        {
+            keyExists = false;
+            value = 0;
+            try
+            {
+                using (RegistryKey root = OpenBase(hive))
+                using (RegistryKey k = root.OpenSubKey(sub, false))
+                {
+                    if (k == null) return RegReadStatus.NotFound;
+                    keyExists = true;
+
+                    object v = k.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (v == null) return RegReadStatus.NotFound;
+
+                    RegistryValueKind kind = k.GetValueKind(name);
+                    if (kind != RegistryValueKind.DWord) return RegReadStatus.Unsupported;
+
+                    if (v is int)
+                    {
+                        value = (int)v;
+                        return RegReadStatus.Found;
+                    }
+                    if (v is uint)
+                    {
+                        value = unchecked((int)(uint)v);
+                        return RegReadStatus.Found;
+                    }
+                    return RegReadStatus.Unsupported;
+                }
+            }
+            catch (SecurityException)
+            {
+                return RegReadStatus.Error;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return RegReadStatus.Error;
+            }
+            catch (IOException)
+            {
+                return RegReadStatus.Error;
+            }
+            catch (ObjectDisposedException)
+            {
+                return RegReadStatus.Error;
+            }
+            catch
+            {
+                return RegReadStatus.Error;
+            }
+        }
+
+        static RegReadStatus TryReadRegBinaryMask(RegistryHive hive, string sub, string name, out bool keyExists, out ulong mask)
+        {
+            keyExists = false;
+            mask = 0UL;
+            try
+            {
+                using (RegistryKey root = OpenBase(hive))
+                using (RegistryKey k = root.OpenSubKey(sub, false))
+                {
+                    if (k == null) return RegReadStatus.NotFound;
+                    keyExists = true;
+
+                    object v = k.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (v == null) return RegReadStatus.NotFound;
+
+                    RegistryValueKind kind = k.GetValueKind(name);
+                    if (kind != RegistryValueKind.Binary) return RegReadStatus.Unsupported;
+
+                    byte[] raw = v as byte[];
+                    if (raw == null || raw.Length < 1 || raw.Length > 8) return RegReadStatus.Unsupported;
+
+                    ulong m = 0UL;
+                    for (int i = 0; i < raw.Length; i++)
+                    {
+                        m |= ((ulong)raw[i]) << (i * 8);
+                    }
+                    mask = m;
+                    return RegReadStatus.Found;
+                }
+            }
+            catch (SecurityException)
+            {
+                return RegReadStatus.Error;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return RegReadStatus.Error;
+            }
+            catch (IOException)
+            {
+                return RegReadStatus.Error;
+            }
+            catch (ObjectDisposedException)
+            {
+                return RegReadStatus.Error;
+            }
+            catch
+            {
+                return RegReadStatus.Error;
+            }
         }
 
         static int GetRegInt(RegistryHive hive, string sub, string name, int defVal)

@@ -374,6 +374,10 @@ namespace DerrtyOptimizer
         private static IntPtr SavedStdInHandle = IntPtr.Zero;
         private static uint SavedStdInMode = 0u;
         private static bool HasSavedStdInMode = false;
+        private static IntPtr SavedStdOutHandle = IntPtr.Zero;
+        private static uint SavedStdOutMode = 0u;
+        private static bool HasSavedStdOutMode = false;
+        private static Encoding SavedOutputEncoding = null;
 
         public static string VersionTag
         {
@@ -423,12 +427,34 @@ namespace DerrtyOptimizer
                 }
             }
             catch { }
+
+            try
+            {
+                if (HasSavedStdOutMode && SavedStdOutHandle != IntPtr.Zero && SavedStdOutHandle != new IntPtr(-1))
+                {
+                    SetConsoleMode(SavedStdOutHandle, SavedStdOutMode);
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (SavedOutputEncoding != null)
+                {
+                    Console.OutputEncoding = SavedOutputEncoding;
+                }
+            }
+            catch { }
         }
 
         public static bool EnableTrueColor()
         {
             try
             {
+                if (SavedOutputEncoding == null)
+                {
+                    SavedOutputEncoding = Console.OutputEncoding;
+                }
                 Console.OutputEncoding = Encoding.UTF8;
             }
             catch { }
@@ -450,6 +476,13 @@ namespace DerrtyOptimizer
                 {
                     TrueColorEnabled = false;
                     return false;
+                }
+
+                if (!HasSavedStdOutMode)
+                {
+                    SavedStdOutHandle = handle;
+                    SavedStdOutMode = mode;
+                    HasSavedStdOutMode = true;
                 }
 
                 mode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
@@ -489,19 +522,18 @@ namespace DerrtyOptimizer
         public static void ResetForExit()
         {
             ConsoleExiting = true;
-            RestoreConsoleModes();
             try
             {
                 if (TrueColorEnabled) Console.Write(CURSOR_SHOW + RESET_ALL + "\r\n");
                 Console.ResetColor();
             }
             catch { }
+            RestoreConsoleModes();
         }
 
         public static void ShutdownConsole()
         {
             ConsoleExiting = true;
-            RestoreConsoleModes();
             try
             {
                 if (TrueColorEnabled)
@@ -509,12 +541,13 @@ namespace DerrtyOptimizer
                     Console.Write(CURSOR_SHOW + RESET_ALL + "\u001b[2J\u001b[3J\u001b[H");
                 }
                 Console.ResetColor();
-                if (!TrueColorEnabled)
+                if (!TrueColorEnabled && !Console.IsOutputRedirected)
                 {
                     Console.Clear();
                 }
             }
             catch { }
+            RestoreConsoleModes();
         }
 
         public static Rgb LerpRgb(Rgb a, Rgb b, double t)
@@ -741,9 +774,9 @@ namespace DerrtyOptimizer
                 sb.Append(Fg(TEXT_PRIMARY));
                 sb.Append("\u001b[2J\u001b[3J\u001b[H");
             }
-            else
+            else if (!Console.IsOutputRedirected)
             {
-                Console.Clear();
+                try { Console.Clear(); } catch { }
             }
 
             for (int i = 0; i < layout.PadTop; i++)

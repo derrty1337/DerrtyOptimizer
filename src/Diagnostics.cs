@@ -316,7 +316,7 @@ namespace DerrtyOptimizer
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  Здоровье и датчики SMART:", UiCore.CurrentTheme.Accent, true);
             UiCore.WriteLine("  ID  Модель                     Тип         Здоровье  Темп. Износ   Часы Ошибки R/W", UiCore.TEXT_SECONDARY, false);
-            string smartOut = TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Sort-Object DeviceId | ForEach-Object { $r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; $n = [string]$_.FriendlyName; if ($n.Length -gt 26) { $n = $n.Substring(0,23) + '...' }; '{0,-3} {1,-26} {2,-11} {3,-9} {4,5} {5,5} {6,7} {7}/{8}' -f $_.DeviceId, $n, $_.MediaType, $_.HealthStatus, $r.Temperature, $r.Wear, $r.PowerOnHours, $r.ReadErrorsUncorrected, $r.WriteErrorsUncorrected }\""));
+            string smartOut = TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -NonInteractive -Command \"Get-PhysicalDisk | Sort-Object DeviceId | ForEach-Object { $r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; $n = [string]$_.FriendlyName; if ($n.Length -gt 26) { $n = $n.Substring(0,23) + '...' }; '{0,-3} {1,-26} {2,-11} {3,-9} {4,5} {5,5} {6,7} {7}/{8}' -f $_.DeviceId, $n, $_.MediaType, $_.HealthStatus, $r.Temperature, $r.Wear, $r.PowerOnHours, $r.ReadErrorsUncorrected, $r.WriteErrorsUncorrected }\""));
             int printedSmart = 0;
             if (!string.IsNullOrEmpty(smartOut))
             {
@@ -692,7 +692,7 @@ namespace DerrtyOptimizer
             }
             sb.AppendLine("NTFS NtfsDisableDeleteNotify: " + GetRegRaw(RegistryHive.LocalMachine, REG_FS, "NtfsDisableDeleteNotify"));
             sb.AppendLine("Физические диски и SMART:");
-            sb.AppendLine(TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,OperationalStatus | Format-Table -AutoSize | Out-String -Width 220; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize | Out-String -Width 220\"")));
+            sb.AppendLine(TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -NonInteractive -Command \"Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,OperationalStatus | Format-Table -AutoSize | Out-String -Width 220; Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,PowerOnHours,ReadErrorsUncorrected,WriteErrorsUncorrected | Format-Table -AutoSize | Out-String -Width 220\"")));
             try
             {
                 using (ManagementObjectSearcher csS = new ManagementObjectSearcher("SELECT AutomaticManagedPagefile FROM Win32_ComputerSystem"))
@@ -807,7 +807,7 @@ namespace DerrtyOptimizer
             sb.AppendLine("TCP Global:");
             sb.AppendLine(RunCmd(ExeNetsh, "int tcp show global").Trim());
             sb.AppendLine("VBS / Defender / Службы:");
-            sb.AppendLine(TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -Command \"Get-CimInstance -ClassName Win32_DeviceGuard -Namespace 'root\\Microsoft\\Windows\\DeviceGuard' -EA 0 | Select-Object VirtualizationBasedSecurityStatus,SecurityServicesRunning | Format-List | Out-String -Width 220; Get-MpComputerStatus -EA 0 | Select-Object RealTimeProtectionEnabled,IsTamperProtected | Format-List | Out-String -Width 220; Get-Service SysMain,DiagTrack,WSearch,dmwappushservice,MapsBroker,Spooler,XboxGipSvc,XblGameSave,XboxNetApiSvc,W32Time -EA 0 | Select-Object Name,Status,StartType | Format-Table -AutoSize | Out-String -Width 220\"")));
+            sb.AppendLine(TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -NonInteractive -Command \"Get-CimInstance -ClassName Win32_DeviceGuard -Namespace 'root\\Microsoft\\Windows\\DeviceGuard' -EA 0 | Select-Object VirtualizationBasedSecurityStatus,SecurityServicesRunning | Format-List | Out-String -Width 220; Get-MpComputerStatus -EA 0 | Select-Object RealTimeProtectionEnabled,IsTamperProtected | Format-List | Out-String -Width 220; Get-Service SysMain,DiagTrack,WSearch,dmwappushservice,MapsBroker,Spooler,XboxGipSvc,XblGameSave,XboxNetApiSvc,W32Time -EA 0 | Select-Object Name,Status,StartType | Format-Table -AutoSize | Out-String -Width 220\"")));
             sb.AppendLine();
 
             DrawProgressBar(10, totalSteps, "Сбор автозагрузки и топ-15 процессов...");

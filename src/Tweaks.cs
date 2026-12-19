@@ -52,14 +52,21 @@ namespace DerrtyOptimizer
         public string Category;
         public int CategoryOrder;
         public bool MsiBranchExists;
+        public bool HasMsiValue;
         public int MsiValue;
+        public bool MsiValueUnsupported;
+        public bool MsiReadError;
+        public bool HasPriority;
         public int Priority;
+        public bool PriorityUnsupported;
+        public bool PriorityReadError;
         public bool HasDevicePolicy;
         public int DevicePolicy;
         public bool DevicePolicyUnsupported;
         public bool HasAffinityMask;
         public ulong AffinityMask;
         public bool AffinityMaskUnsupported;
+        public bool AffinityReadError;
         public bool IsCritical;
         public bool IsStorageCritical;
     }
@@ -288,30 +295,41 @@ namespace DerrtyOptimizer
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  Резервная копия проверена: " + BackupPath, UiCore.TEXT_SECONDARY, false);
 
+            checks = isProGaming ? RunProGamingChecks() : RunBaselineChecks();
+
             bool needsReboot = false;
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  Применяю настройки...", UiCore.TEXT_PRIMARY, false);
-            for (int i = 0; i < checks.Count; i++)
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
+            try
             {
-                if (!checks[i].Passed && checks[i].ApplyFix != null)
+                for (int i = 0; i < checks.Count; i++)
                 {
-                    try
+                    if (!checks[i].Passed && checks[i].ApplyFix != null)
                     {
-                        checks[i].ApplyFix();
-                        if (checks[i].NeedsReboot) needsReboot = true;
-                        UiCore.WriteLine("    [OK] " + checks[i].Name, UiCore.SEM_OK, false);
-                    }
-                    catch (Exception ex)
-                    {
-                        UiCore.WriteLine("    [ERR] " + checks[i].Name + ": " + ex.Message, UiCore.SEM_ERR, false);
+                        try
+                        {
+                            checks[i].ApplyFix();
+                            if (checks[i].NeedsReboot) needsReboot = true;
+                            UiCore.WriteLine("    [OK] " + checks[i].Name, UiCore.SEM_OK, false);
+                        }
+                        catch (Exception ex)
+                        {
+                            UiCore.WriteLine("    [ERR] " + checks[i].Name + ": " + ex.Message, UiCore.SEM_ERR, false);
+                        }
                     }
                 }
-            }
 
-            Guid curScheme;
-            if (TryGetActiveSchemeGuid(out curScheme))
+                Guid curScheme;
+                if (TryGetActiveSchemeGuid(out curScheme))
+                {
+                    TryApplyActiveScheme(curScheme);
+                }
+            }
+            finally
             {
-                TryApplyActiveScheme(curScheme);
+                CriticalWorkRunning = prevCritical;
             }
 
             if (!isProGaming)
@@ -566,7 +584,7 @@ namespace DerrtyOptimizer
         {
             Guid sub = GUID_SUB_CPU;
             Guid set = GUID_SET_BOOST;
-            uint curAttrs = PowerReadSettingAttributes(ref sub, ref set);
+            uint curAttrs = PowerReadSettingAttributes(IntPtr.Zero, ref set);
             uint newAttrs = (curAttrs & ~POWER_ATTRIBUTE_HIDE) | POWER_ATTRIBUTE_SHOW_AOAC;
             uint err = PowerWriteSettingAttributes(ref sub, ref set, newAttrs);
             if (err != 0)
@@ -675,12 +693,28 @@ namespace DerrtyOptimizer
 
         static void CleanFolderSafe(string rootPath, DateTime cutoffUtc, ref long freed, ref int count)
         {
-            if (string.IsNullOrEmpty(rootPath) || !Directory.Exists(rootPath)) return;
-            if (HasReparsePointInPath(rootPath)) return;
+            if (string.IsNullOrEmpty(rootPath) || !Path.IsPathRooted(rootPath)) return;
+            string fullRoot;
+            try
+            {
+                fullRoot = Path.GetFullPath(rootPath);
+            }
+            catch
+            {
+                return;
+            }
+            string driveRoot = Path.GetPathRoot(fullRoot);
+            if (string.IsNullOrEmpty(driveRoot) ||
+                fullRoot.TrimEnd('\\').Equals(driveRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            if (!Directory.Exists(fullRoot)) return;
+            if (HasReparsePointInPath(fullRoot)) return;
 
             const int MAX_DEPTH = 64;
             Stack<DirEntry> stack = new Stack<DirEntry>();
-            stack.Push(new DirEntry(rootPath, 0));
+            stack.Push(new DirEntry(fullRoot, 0));
 
             while (stack.Count > 0)
             {
@@ -707,6 +741,7 @@ namespace DerrtyOptimizer
                             FileInfo fi = new FileInfo(files[i]);
                             if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
                             if (fi.LastWriteTimeUtc >= cutoffUtc || fi.CreationTimeUtc >= cutoffUtc) continue;
+                            if (HasReparsePointInPath(curPath)) break;
                             if ((fi.Attributes & FileAttributes.ReadOnly) != 0)
                             {
                                 fi.Attributes = fi.Attributes & ~FileAttributes.ReadOnly;
@@ -1255,26 +1290,35 @@ namespace DerrtyOptimizer
             }
 
             int okCount = 0;
-            for (int i = 0; i < toChange.Count; i++)
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
+            try
             {
-                string wErr;
-                int rc = WriteNicParamString(nic.DriverSubKey, toChange[i].ParamName, "0", out wErr);
-                if (rc == 0)
+                for (int i = 0; i < toChange.Count; i++)
                 {
-                    okCount++;
-                    AddNicResult(resultRows, UiCore.SEM_OK,
-                        "[OK] " + toChange[i].ParamName + " " + UiCore.CH_ARROW + " \"0\" (REG_SZ)");
+                    string wErr;
+                    int rc = WriteNicParamString(nic.DriverSubKey, toChange[i].ParamName, "0", out wErr);
+                    if (rc == 0)
+                    {
+                        okCount++;
+                        AddNicResult(resultRows, UiCore.SEM_OK,
+                            "[OK] " + toChange[i].ParamName + " " + UiCore.CH_ARROW + " \"0\" (REG_SZ)");
+                    }
+                    else if (rc == 1)
+                    {
+                        AddNicResult(resultRows, UiCore.SEM_WARN,
+                            "[НЕТ ПРАВ] " + toChange[i].ParamName + ": доступ к ветке драйвера запрещён");
+                    }
+                    else
+                    {
+                        AddNicResult(resultRows, UiCore.SEM_ERR,
+                            "[ОШИБКА] " + toChange[i].ParamName + ": " + wErr);
+                    }
                 }
-                else if (rc == 1)
-                {
-                    AddNicResult(resultRows, UiCore.SEM_WARN,
-                        "[НЕТ ПРАВ] " + toChange[i].ParamName + ": доступ к ветке драйвера запрещён");
-                }
-                else
-                {
-                    AddNicResult(resultRows, UiCore.SEM_ERR,
-                        "[ОШИБКА] " + toChange[i].ParamName + ": " + wErr);
-                }
+            }
+            finally
+            {
+                CriticalWorkRunning = prevCritical;
             }
 
             if (okCount > 0)
@@ -1328,7 +1372,17 @@ namespace DerrtyOptimizer
             }
 
             string wErr;
-            int rc = WriteNicParamString(nic.DriverSubKey, NIC_PARAM_INT_MOD, targetVal, out wErr);
+            int rc;
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
+            try
+            {
+                rc = WriteNicParamString(nic.DriverSubKey, NIC_PARAM_INT_MOD, targetVal, out wErr);
+            }
+            finally
+            {
+                CriticalWorkRunning = prevCritical;
+            }
             if (rc == 0)
             {
                 string lbl = (targetVal == "0") ? "[ВЫКЛ (\"0\")]" : "[ВКЛ (\"1\")]";
@@ -1372,8 +1426,18 @@ namespace DerrtyOptimizer
             if (!isOptimized)
             {
                 string err1, err2;
-                int rc1 = WriteTcpDword(nic.TcpInterfaceSubKey, "TcpAckFrequency", 1, out err1);
-                int rc2 = WriteTcpDword(nic.TcpInterfaceSubKey, "TCPNoDelay", 1, out err2);
+                int rc1, rc2;
+                bool prevCriticalSet = CriticalWorkRunning;
+                CriticalWorkRunning = true;
+                try
+                {
+                    rc1 = WriteTcpDword(nic.TcpInterfaceSubKey, "TcpAckFrequency", 1, out err1);
+                    rc2 = WriteTcpDword(nic.TcpInterfaceSubKey, "TCPNoDelay", 1, out err2);
+                }
+                finally
+                {
+                    CriticalWorkRunning = prevCriticalSet;
+                }
 
                 if (rc1 == 0 && rc2 == 0)
                 {
@@ -1399,29 +1463,37 @@ namespace DerrtyOptimizer
             bool hadAccessDenied = false;
             string lastErr = "";
 
-            for (int i = 0; i < paramNames.Length; i++)
+            bool prevCriticalReset = CriticalWorkRunning;
+            CriticalWorkRunning = true;
+            try
             {
-                string pName = paramNames[i];
-                string bKind, bData;
-                int rc;
-                string wErr;
-
-                int origDw;
-                if (TryGetBackedUpRegEntry(RegistryHive.LocalMachine, nic.TcpInterfaceSubKey, pName, out bKind, out bData) &&
-                    bKind == "DWord" &&
-                    int.TryParse(bData, NumberStyles.Integer, CultureInfo.InvariantCulture, out origDw) &&
-                    origDw != 1)
+                for (int i = 0; i < paramNames.Length; i++)
                 {
-                    rc = WriteTcpDword(nic.TcpInterfaceSubKey, pName, origDw, out wErr);
-                }
-                else
-                {
-                    rc = DeleteTcpValue(nic.TcpInterfaceSubKey, pName, out wErr);
-                }
+                    string pName = paramNames[i];
+                    string bKind, bData;
+                    int rc;
+                    string wErr;
 
-                if (rc == 0) okCount++;
-                else if (rc == 1) hadAccessDenied = true;
-                else lastErr = wErr;
+                    int origDw;
+                    if (TryGetBackedUpRegEntry(RegistryHive.LocalMachine, nic.TcpInterfaceSubKey, pName, out bKind, out bData) &&
+                        bKind == "DWord" &&
+                        int.TryParse(bData, NumberStyles.Integer, CultureInfo.InvariantCulture, out origDw))
+                    {
+                        rc = WriteTcpDword(nic.TcpInterfaceSubKey, pName, origDw, out wErr);
+                    }
+                    else
+                    {
+                        rc = DeleteTcpValue(nic.TcpInterfaceSubKey, pName, out wErr);
+                    }
+
+                    if (rc == 0) okCount++;
+                    else if (rc == 1) hadAccessDenied = true;
+                    else lastErr = wErr;
+                }
+            }
+            finally
+            {
+                CriticalWorkRunning = prevCriticalReset;
             }
 
             if (okCount == 2)
@@ -2197,6 +2269,15 @@ namespace DerrtyOptimizer
                         }
                     }
 
+                    string bErr;
+                    if (!EnsureDynamicRegBackup(target.ApprovedHive, target.ApprovedSubKey, target.ApprovedValueName, out bErr))
+                    {
+                        errorList.Add(target.Name + " (бэкап: " + bErr + ")");
+                        continue;
+                    }
+
+                    bool prevCritical = CriticalWorkRunning;
+                    CriticalWorkRunning = true;
                     try
                     {
                         SetStartupApprovedState(target, targetEnable);
@@ -2205,6 +2286,10 @@ namespace DerrtyOptimizer
                     catch (Exception ex)
                     {
                         errorList.Add(target.Name + " (" + ex.Message + ")");
+                    }
+                    finally
+                    {
+                        CriticalWorkRunning = prevCritical;
                     }
                 }
 
@@ -2914,6 +2999,8 @@ namespace DerrtyOptimizer
             bool newDisabled;
             string newVal = ToggleFsoLayersValue(existing, out newDisabled);
 
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
             try
             {
                 if (newVal == null)
@@ -2948,6 +3035,10 @@ namespace DerrtyOptimizer
             catch (Exception ex)
             {
                 AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Запись FSO: " + ex.Message);
+            }
+            finally
+            {
+                CriticalWorkRunning = prevCritical;
             }
         }
 
@@ -3216,10 +3307,15 @@ namespace DerrtyOptimizer
                                 if (effectiveSkipCore0)
                                 {
                                     ulong curAff = ReadAffinityUlong(p.ProcessorAffinity);
-                                    if (curAff != skipCore0Mask)
+                                    ulong core0Bits = allCoresMask & ~skipCore0Mask;
+                                    ulong targetAff = curAff & ~core0Bits;
+                                    if (targetAff != 0UL && curAff != targetAff)
                                     {
-                                        p.ProcessorAffinity = affinityPtr;
-                                        curAff = skipCore0Mask;
+                                        IntPtr targetPtr = (IntPtr.Size == 8)
+                                            ? new IntPtr(unchecked((long)targetAff))
+                                            : new IntPtr(unchecked((int)targetAff));
+                                        p.ProcessorAffinity = targetPtr;
+                                        curAff = targetAff;
                                     }
                                     row.CoresText = FormatWatchdogCores(curAff, allCoresMask, skipCore0Mask, physCoreCount);
                                 }
@@ -3639,6 +3735,17 @@ namespace DerrtyOptimizer
             return true;
         }
 
+        static void SetMsiAffinityReadError(MsiDevice d)
+        {
+            d.HasDevicePolicy = false;
+            d.DevicePolicy = -1;
+            d.DevicePolicyUnsupported = false;
+            d.HasAffinityMask = false;
+            d.AffinityMask = 0UL;
+            d.AffinityMaskUnsupported = false;
+            d.AffinityReadError = true;
+        }
+
         static void ReadMsiAffinityState(MsiDevice d)
         {
             d.HasDevicePolicy = false;
@@ -3647,23 +3754,35 @@ namespace DerrtyOptimizer
             d.HasAffinityMask = false;
             d.AffinityMask = 0UL;
             d.AffinityMaskUnsupported = false;
+            d.AffinityReadError = false;
 
             try
             {
                 using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
-                using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(d.InstanceId)))
+                using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(d.InstanceId), false))
                 {
                     if (k == null) return;
 
-                    object polObj = k.GetValue("DevicePolicy", null);
+                    object polObj = k.GetValue("DevicePolicy", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
                     if (polObj != null)
                     {
                         d.HasDevicePolicy = true;
                         RegistryValueKind polKind = k.GetValueKind("DevicePolicy");
                         if (polKind == RegistryValueKind.DWord)
                         {
-                            d.DevicePolicy = Convert.ToInt32(polObj);
-                            if (d.DevicePolicy < 0)
+                            if (polObj is int)
+                            {
+                                d.DevicePolicy = (int)polObj;
+                            }
+                            else if (polObj is uint)
+                            {
+                                d.DevicePolicy = unchecked((int)(uint)polObj);
+                            }
+                            else
+                            {
+                                d.DevicePolicyUnsupported = true;
+                            }
+                            if (!d.DevicePolicyUnsupported && d.DevicePolicy < 0)
                             {
                                 d.DevicePolicyUnsupported = true;
                             }
@@ -3674,7 +3793,7 @@ namespace DerrtyOptimizer
                         }
                     }
 
-                    object maskObj = k.GetValue("AssignmentSetOverride", null);
+                    object maskObj = k.GetValue("AssignmentSetOverride", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
                     if (maskObj != null)
                     {
                         d.HasAffinityMask = true;
@@ -3703,14 +3822,92 @@ namespace DerrtyOptimizer
                     }
                 }
             }
-            catch { }
+            catch (SecurityException)
+            {
+                SetMsiAffinityReadError(d);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                SetMsiAffinityReadError(d);
+            }
+            catch (IOException)
+            {
+                SetMsiAffinityReadError(d);
+            }
+            catch
+            {
+                SetMsiAffinityReadError(d);
+            }
         }
 
         static void RefreshMsiState(MsiDevice d)
         {
-            d.MsiBranchExists = RegKeyExists(RegistryHive.LocalMachine, MsiPropsKey(d.InstanceId));
-            d.MsiValue = GetRegInt(RegistryHive.LocalMachine, MsiPropsKey(d.InstanceId), "MSISupported", -1);
-            d.Priority = GetRegInt(RegistryHive.LocalMachine, MsiAffinityKey(d.InstanceId), "DevicePriority", -1);
+            d.MsiBranchExists = false;
+            d.HasMsiValue = false;
+            d.MsiValue = -1;
+            d.MsiValueUnsupported = false;
+            d.MsiReadError = false;
+
+            bool msiKeyExists;
+            int msiRaw;
+            RegReadStatus msiStatus = TryReadRegDWord(
+                RegistryHive.LocalMachine,
+                MsiPropsKey(d.InstanceId),
+                "MSISupported",
+                out msiKeyExists,
+                out msiRaw);
+            d.MsiBranchExists = msiKeyExists;
+            if (msiStatus == RegReadStatus.Found)
+            {
+                d.HasMsiValue = true;
+                d.MsiValue = msiRaw;
+                if (msiRaw != 0 && msiRaw != 1)
+                {
+                    d.MsiValueUnsupported = true;
+                }
+            }
+            else if (msiStatus == RegReadStatus.Unsupported)
+            {
+                d.HasMsiValue = true;
+                d.MsiValueUnsupported = true;
+            }
+            else if (msiStatus == RegReadStatus.Error)
+            {
+                d.MsiReadError = true;
+            }
+
+            d.HasPriority = false;
+            d.Priority = -1;
+            d.PriorityUnsupported = false;
+            d.PriorityReadError = false;
+
+            bool prioKeyExists;
+            int prioRaw;
+            RegReadStatus prioStatus = TryReadRegDWord(
+                RegistryHive.LocalMachine,
+                MsiAffinityKey(d.InstanceId),
+                "DevicePriority",
+                out prioKeyExists,
+                out prioRaw);
+            if (prioStatus == RegReadStatus.Found)
+            {
+                d.HasPriority = true;
+                d.Priority = prioRaw;
+                if (prioRaw < 0 || prioRaw > 3)
+                {
+                    d.PriorityUnsupported = true;
+                }
+            }
+            else if (prioStatus == RegReadStatus.Unsupported)
+            {
+                d.HasPriority = true;
+                d.PriorityUnsupported = true;
+            }
+            else if (prioStatus == RegReadStatus.Error)
+            {
+                d.PriorityReadError = true;
+            }
+
             ReadMsiAffinityState(d);
         }
 
@@ -3777,14 +3974,18 @@ namespace DerrtyOptimizer
             isCoreZero = false;
             isCustom = false;
 
-            if (!d.HasDevicePolicy && !d.HasAffinityMask)
+            if (d.AffinityReadError)
             {
-                return "Авто";
+                return "Ошибка";
             }
             if (d.DevicePolicyUnsupported || d.AffinityMaskUnsupported)
             {
                 isCustom = true;
                 return "Нестанд.";
+            }
+            if (!d.HasDevicePolicy && !d.HasAffinityMask)
+            {
+                return "Авто";
             }
             if (!d.HasDevicePolicy && d.HasAffinityMask)
             {
@@ -3841,8 +4042,10 @@ namespace DerrtyOptimizer
 
         static string MsiStatusText(MsiDevice d)
         {
+            if (d == null || d.MsiReadError) return "[ОШИБКА]";
             if (!d.MsiBranchExists) return "[НЕТ ПОДД.]";
-            return (d.MsiValue == 1) ? "[ВКЛ]" : "[ВЫКЛ]";
+            if (d.MsiValueUnsupported) return "[НЕСТАНД.]";
+            return (d.HasMsiValue && d.MsiValue == 1) ? "[ВКЛ]" : "[ВЫКЛ]";
         }
 
         static string PriorityText(int p)
@@ -3852,6 +4055,14 @@ namespace DerrtyOptimizer
             if (p == 2) return "Обычный";
             if (p == 3) return "Высокий";
             return "Код " + p.ToString(CultureInfo.InvariantCulture);
+        }
+
+        static string PriorityText(MsiDevice d)
+        {
+            if (d == null || d.PriorityReadError) return "Ошибка";
+            if (d.PriorityUnsupported) return "Нестанд.";
+            if (!d.HasPriority || d.Priority == 0) return "По умолч.";
+            return PriorityText(d.Priority);
         }
 
         static List<MsiDevice> LoadMsiDevices(out string error)
@@ -3982,6 +4193,8 @@ namespace DerrtyOptimizer
         static int WriteMsiSupported(string id, int val, out string err)
         {
             err = "";
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
             try
             {
                 using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
@@ -4005,11 +4218,17 @@ namespace DerrtyOptimizer
                 err = ex.Message;
                 return 2;
             }
+            finally
+            {
+                CriticalWorkRunning = prevCritical;
+            }
         }
 
         static int WriteMsiPriority(string id, int prio, out string err)
         {
             err = "";
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
             try
             {
                 using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
@@ -4052,6 +4271,10 @@ namespace DerrtyOptimizer
                 err = ex.Message;
                 return 2;
             }
+            finally
+            {
+                CriticalWorkRunning = prevCritical;
+            }
         }
 
         static void AddMsiResult(List<string> resultRows, Rgb color, string plainText)
@@ -4063,6 +4286,13 @@ namespace DerrtyOptimizer
         {
             RefreshMsiState(d);
 
+            if (d.MsiReadError)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] " + d.Name + ": не удалось прочитать ветку MSI (ошибка доступа/чтения)");
+                return;
+            }
+
             if (!d.MsiBranchExists)
             {
                 AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
@@ -4070,7 +4300,14 @@ namespace DerrtyOptimizer
                 return;
             }
 
-            int target = (d.MsiValue == 1) ? 0 : 1;
+            if (d.MsiValueUnsupported)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[БЭКАП] " + d.Name + ": нестандартный тип или значение MSISupported — изменение отменено");
+                return;
+            }
+
+            int target = (d.HasMsiValue && d.MsiValue == 1) ? 0 : 1;
 
             if (target == 0 && d.IsCritical)
             {
@@ -4121,8 +4358,22 @@ namespace DerrtyOptimizer
         {
             RefreshMsiState(d);
 
+            if (d.PriorityReadError)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] " + d.Name + ": не удалось прочитать DevicePriority (ошибка доступа/чтения)");
+                return;
+            }
+
+            if (d.PriorityUnsupported)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[БЭКАП] " + d.Name + ": нестандартный тип или значение DevicePriority — изменение отменено");
+                return;
+            }
+
             UiCore.WriteEmptyLine();
-            UiCore.WriteLine("  Приоритет прерываний: «" + UiCore.TruncatePlain(d.Name, 44) + "» (сейчас: " + PriorityText(d.Priority) + ")",
+            UiCore.WriteLine("  Приоритет прерываний: «" + UiCore.TruncatePlain(d.Name, 44) + "» (сейчас: " + PriorityText(d) + ")",
                 UiCore.CurrentTheme.Accent, true);
             UiCore.WriteLine("    [0] По умолчанию   [1] Низкий   [2] Обычный   [3] Высокий", UiCore.TEXT_PRIMARY, false);
             UiCore.WriteInlinePrompt("Выбор [0-3], Esc — отмена: ");
@@ -4145,7 +4396,8 @@ namespace DerrtyOptimizer
                 return;
             }
 
-            bool same = (newPrio == 0 && d.Priority <= 0) || (newPrio > 0 && d.Priority == newPrio);
+            bool same = (newPrio == 0 && (!d.HasPriority || d.Priority == 0)) ||
+                        (newPrio > 0 && d.HasPriority && d.Priority == newPrio);
             if (same)
             {
                 AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
@@ -4189,6 +4441,8 @@ namespace DerrtyOptimizer
         static int WriteMsiAffinity(string id, bool resetAuto, int logicalCpu, out string err)
         {
             err = "";
+            bool prevCritical = CriticalWorkRunning;
+            CriticalWorkRunning = true;
             try
             {
                 if (!resetAuto)
@@ -4216,8 +4470,8 @@ namespace DerrtyOptimizer
                                 err = "не удалось открыть Affinity Policy";
                                 return 2;
                             }
-                            aff.SetValue("DevicePolicy", 4, RegistryValueKind.DWord);
                             aff.SetValue("AssignmentSetOverride", BitConverter.GetBytes(mask), RegistryValueKind.Binary);
+                            aff.SetValue("DevicePolicy", 4, RegistryValueKind.DWord);
                             return 0;
                         }
                     }
@@ -4247,11 +4501,29 @@ namespace DerrtyOptimizer
                 err = ex.Message;
                 return 2;
             }
+            finally
+            {
+                CriticalWorkRunning = prevCritical;
+            }
         }
 
         static void HandleMsiAffinity(MsiDevice d, List<ulong> coreMasks, List<string> resultRows, ref bool rebootNote)
         {
             RefreshMsiState(d);
+
+            if (d.AffinityReadError)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[ОШИБКА] " + d.Name + ": не удалось прочитать Affinity Policy (ошибка доступа/чтения)");
+                return;
+            }
+
+            if (d.DevicePolicyUnsupported || d.AffinityMaskUnsupported)
+            {
+                AddMsiResult(resultRows, UiCore.SEM_ERR,
+                    "[БЭКАП] " + d.Name + ": нестандартный тип или значение DevicePolicy/AssignmentSetOverride — изменение отменено");
+                return;
+            }
 
             bool curIsZero, curIsCustom;
             string curLabel = FormatAffinityCell(d, coreMasks, out curIsZero, out curIsCustom);
@@ -4330,7 +4602,8 @@ namespace DerrtyOptimizer
 
             if (choice == 0)
             {
-                if (!d.HasDevicePolicy && !d.HasAffinityMask)
+                if (!d.AffinityReadError && !d.DevicePolicyUnsupported && !d.AffinityMaskUnsupported &&
+                    !d.HasDevicePolicy && !d.HasAffinityMask)
                 {
                     AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
                         d.Name + ": привязка \u00ABАвто\u00BB \u2014 без изменений");
@@ -4384,7 +4657,7 @@ namespace DerrtyOptimizer
                 return;
             }
 
-            if (d.HasDevicePolicy && !d.DevicePolicyUnsupported && d.DevicePolicy == 4 &&
+            if (!d.AffinityReadError && d.HasDevicePolicy && !d.DevicePolicyUnsupported && d.DevicePolicy == 4 &&
                 d.HasAffinityMask && !d.AffinityMaskUnsupported && d.AffinityMask == targetMask)
             {
                 AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
@@ -4500,19 +4773,41 @@ namespace DerrtyOptimizer
                         MsiDevice d = devices[i];
                         string idxStr = string.Format("[{0,2}]", d.Index);
                         string status = MsiStatusText(d);
-                        string prioText = PriorityText(d.Priority);
+                        string prioText = PriorityText(d);
 
                         bool affCore0, affCustom;
                         string affText = FormatAffinityCell(d, coreMasks, out affCore0, out affCustom);
 
                         Rgb catRgb = d.IsCritical ? UiCore.SEM_WARN : UiCore.TEXT_SECONDARY;
-                        Rgb nameRgb = d.MsiBranchExists ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
-                        bool msiOn = d.MsiBranchExists && d.MsiValue == 1;
-                        string statusCell = msiOn
-                            ? (UiCore.Bold() + UiCore.Fg(UiCore.SEM_OK) + PadFixed(status, 11) + UiCore.Normal())
-                            : (UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(status, 11));
-                        Rgb prioRgb = (d.Priority <= 0) ? UiCore.TEXT_SECONDARY : UiCore.TEXT_PRIMARY;
-                        Rgb affRgb = affCore0 ? UiCore.SEM_WARN : (affCustom ? theme.Accent : UiCore.TEXT_SECONDARY);
+                        Rgb nameRgb = (d.MsiBranchExists || d.MsiReadError) ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
+                        string statusCell;
+                        if (d.MsiReadError)
+                        {
+                            statusCell = UiCore.Bold() + UiCore.Fg(UiCore.SEM_ERR) + PadFixed(status, 11) + UiCore.Normal();
+                        }
+                        else if (d.MsiValueUnsupported)
+                        {
+                            statusCell = UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + PadFixed(status, 11) + UiCore.Normal();
+                        }
+                        else if (d.MsiBranchExists && d.HasMsiValue && d.MsiValue == 1)
+                        {
+                            statusCell = UiCore.Bold() + UiCore.Fg(UiCore.SEM_OK) + PadFixed(status, 11) + UiCore.Normal();
+                        }
+                        else
+                        {
+                            statusCell = UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(status, 11);
+                        }
+
+                        Rgb prioRgb;
+                        if (d.PriorityReadError) prioRgb = UiCore.SEM_ERR;
+                        else if (d.PriorityUnsupported) prioRgb = UiCore.SEM_WARN;
+                        else prioRgb = (!d.HasPriority || d.Priority == 0) ? UiCore.TEXT_SECONDARY : UiCore.TEXT_PRIMARY;
+
+                        Rgb affRgb;
+                        if (d.AffinityReadError) affRgb = UiCore.SEM_ERR;
+                        else if (d.DevicePolicyUnsupported || d.AffinityMaskUnsupported) affRgb = UiCore.SEM_WARN;
+                        else affRgb = affCore0 ? UiCore.SEM_WARN : (affCustom ? theme.Accent : UiCore.TEXT_SECONDARY);
+                        bool affBold = affCustom || d.AffinityReadError;
 
                         string row =
                             " " + UiCore.Bold() + UiCore.Fg(theme.Accent) + idxStr + UiCore.Normal() +
@@ -4520,7 +4815,7 @@ namespace DerrtyOptimizer
                             " " + UiCore.Fg(nameRgb) + PadFixed(UiCore.TruncatePlain(d.Name, 35), 35) +
                             " " + statusCell +
                             " " + UiCore.Fg(prioRgb) + PadFixed(prioText, 9) +
-                            " " + (affCustom ? UiCore.Bold() : "") + UiCore.Fg(affRgb) + PadFixed(affText, 9) + UiCore.Normal();
+                            " " + (affBold ? UiCore.Bold() : "") + UiCore.Fg(affRgb) + PadFixed(affText, 9) + UiCore.Normal();
                         rows.Add(row);
                     }
                 }
@@ -4957,11 +5252,20 @@ namespace DerrtyOptimizer
                             throw new InvalidOperationException("Не удалось получить активную схему питания.");
                         }
                         uint target = (ch == "1") ? 2u : (ch == "2" ? 1u : 0u);
-                        UnhideBoostSettingOrThrow();
-                        WritePowerAcOrThrow(scheme, GUID_SUB_CPU, GUID_SET_BOOST, target);
-                        if (!TryApplyActiveScheme(scheme))
+                        bool prevCritical = CriticalWorkRunning;
+                        CriticalWorkRunning = true;
+                        try
                         {
-                            throw new InvalidOperationException("Не удалось применить активную схему питания.");
+                            UnhideBoostSettingOrThrow();
+                            WritePowerAcOrThrow(scheme, GUID_SUB_CPU, GUID_SET_BOOST, target);
+                            if (!TryApplyActiveScheme(scheme))
+                            {
+                                throw new InvalidOperationException("Не удалось применить активную схему питания.");
+                            }
+                        }
+                        finally
+                        {
+                            CriticalWorkRunning = prevCritical;
                         }
                         UiCore.WriteEmptyLine();
                         UiCore.WriteLine("  Применено: " + BoostCodeToName(target) + "!", UiCore.SEM_OK, true);
@@ -5030,9 +5334,8 @@ namespace DerrtyOptimizer
         {
             try
             {
-                Guid sub = GUID_SUB_CPU;
                 Guid set = GUID_SET_BOOST;
-                uint attrs = PowerReadSettingAttributes(ref sub, ref set);
+                uint attrs = PowerReadSettingAttributes(IntPtr.Zero, ref set);
                 if (HasModernStandby)
                 {
                     return (attrs & POWER_ATTRIBUTE_HIDE) == 0 && (attrs & POWER_ATTRIBUTE_SHOW_AOAC) != 0;
