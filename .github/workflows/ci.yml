@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify UTF-8 without BOM and CRLF for src/*.cs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path 'src' -Filter '*.cs' -File | Sort-Object Name
+          if ($files.Count -eq 0) {
+            Write-Host '::error::No .cs files found in src/.'
+            exit 1
+          }
+
+          $utf8Strict = New-Object System.Text.UTF8Encoding($false, $true)
+          $failures = New-Object System.Collections.Generic.List[string]
+
+          foreach ($file in $files) {
+            $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+            $rel = "src/$($file.Name)"
+
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+              $failures.Add("${rel}: UTF-8 BOM detected")
+            }
+
+            $text = $null
+            try {
+              $text = $utf8Strict.GetString($bytes)
+            }
+            catch {
+              $failures.Add("${rel}: invalid UTF-8 sequence ($($_.Exception.Message))")
+              continue
+            }
+
+            if ([regex]::IsMatch($text, '(?<!\r)\n')) {
+              $failures.Add("${rel}: lone LF line ending detected (expected strictly CRLF)")
+            }
+            if ([regex]::IsMatch($text, '\r(?!\n)')) {
+              $failures.Add("${rel}: lone CR line ending detected (expected strictly CRLF)")
+            }
+          }
+
+          if ($failures.Count -gt 0) {
+            foreach ($f in $failures) {
+              Write-Host "::error::$f"
+            }
+            exit 1
+          }
+
+          Write-Host "OK: $($files.Count) file(s) in src/*.cs are valid UTF-8 without BOM with strictly CRLF."
+
+      - name: Build Optimizer.exe
+        shell: cmd
+        run: |
+          set "CI=1"
+          call build.bat
+          if errorlevel 1 exit /b %errorlevel%
+          if not exist "Optimizer.exe" (
+            echo ERROR: Optimizer.exe was not found after build.
+            exit /b 1
+          )
+          for %%I in ("Optimizer.exe") do echo Optimizer.exe size: %%~zI bytes
+          certutil -hashfile "Optimizer.exe" SHA256
+          if errorlevel 1 exit /b %errorlevel%

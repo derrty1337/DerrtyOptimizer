@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
 
 namespace DerrtyOptimizer
 {
@@ -104,7 +104,7 @@ namespace DerrtyOptimizer
 
     partial class Program
     {
-        public const string APP_VERSION = "2.1v";
+        public const string APP_VERSION = "3.0";
 
         const char CH_BLOCK = '\u2588';
         const char CH_TRACK = '\u2500';
@@ -314,7 +314,7 @@ namespace DerrtyOptimizer
                 msec.AddAccessRule(new MutexAccessRule(admins, MutexRights.FullControl, AccessControlType.Allow));
                 msec.AddAccessRule(new MutexAccessRule(system, MutexRights.FullControl, AccessControlType.Allow));
 
-                instanceMutex = new Mutex(true, @"Global\DerrtyOptimizer_SingleInstance_v2", out createdNew, msec);
+                instanceMutex = new Mutex(true, @"Global\DerrtyOptimizer_SingleInstance_v3", out createdNew, msec);
                 if (createdNew)
                 {
                     mutexOwned = true;

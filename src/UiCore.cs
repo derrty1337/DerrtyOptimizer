@@ -1642,7 +1642,7 @@ namespace DerrtyOptimizer
             string ver = VersionTag;
             string rightInner1 = " DERRTY ";
             string rightInner2 = " " + ver + " ";
-            // [ + " DERRTY " + bullet + " v2.1 " + ] + 3*BOX_H + BOX_TR
+            // [ + " DERRTY " + bullet + " v3.0 " + ] + 3*BOX_H + BOX_TR
             int rightVis = 1 + rightInner1.Length + 1 + rightInner2.Length + 1 + 3 + 1;
 
             // BOX_TL + 2*BOX_H + "[ " + safeTitle + " ]"
