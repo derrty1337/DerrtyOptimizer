@@ -48,7 +48,6 @@ namespace DerrtyOptimizer
         public ConsoleColor FallbackAccent;
 
         public Rgb Accent { get { return AccentLight; } }
-        public Rgb BgActiveCard { get { return CardActive; } }
 
         public UiTheme(
             string name,
@@ -130,6 +129,8 @@ namespace DerrtyOptimizer
         public const string CLEAR_EOL   = "\u001b[K";
         public const string CURSOR_HIDE = "\u001b[?25l";
         public const string CURSOR_SHOW = "\u001b[?25h";
+        public const string WRAP_OFF    = "\u001b[?7l";
+        public const string WRAP_ON     = "\u001b[?7h";
 
         // Геометрия сетки: 84 символа окно (+ 2 пробела гладкой тени справа при достаточной ширине)
         public const int OUTER_WIDTH         = 84;
@@ -163,7 +164,6 @@ namespace DerrtyOptimizer
         // Безопасные моноширинные глифы (строго Unicode-escape)
         public const char CH_FULL    = '\u2588'; // U+2588 full block
         public const char CH_UP      = '\u2580'; // U+2580 upper half block
-        public const char CH_LOW     = '\u2584'; // U+2584 lower half block
         public const char CH_SHADE_L = '\u2591'; // U+2591 light shade (only for 6-segment RAM bar)
         public const char CH_SQ      = '\u25A0'; // U+25A0 black square
         public const char CH_DOT     = '\u25CF'; // U+25CF black circle
@@ -286,10 +286,6 @@ namespace DerrtyOptimizer
 
         // Активная палитра поверхностей и текста (автоматически наследуется всеми подэкранами)
         public static Rgb BG_CANVAS      { get { return CurrentTheme.Canvas; } }
-        public static Rgb BG_SHADOW      { get { return CurrentTheme.Shadow; } }
-        public static Rgb BG_CARD_SHADOW { get { return CurrentTheme.CardShadow; } }
-        public static Rgb BG_PANEL       { get { return CurrentTheme.Panel; } }
-        public static Rgb BG_CARD        { get { return CurrentTheme.Card; } }
         public static Rgb BORDER_MUTED   { get { return CurrentTheme.BorderMuted; } }
         public static Rgb TEXT_PRIMARY   { get { return CurrentTheme.TextPrimary; } }
         public static Rgb TEXT_SECONDARY { get { return CurrentTheme.TextSecondary; } }
@@ -370,6 +366,7 @@ namespace DerrtyOptimizer
 
         public static int CurrentPadLeft = 0;
         public static bool CurrentDrawShadow = false;
+        public static int CurrentWinW = 94;
 
         private static IntPtr SavedStdInHandle = IntPtr.Zero;
         private static uint SavedStdInMode = 0u;
@@ -524,7 +521,7 @@ namespace DerrtyOptimizer
             ConsoleExiting = true;
             try
             {
-                if (TrueColorEnabled) Console.Write(CURSOR_SHOW + RESET_ALL + "\r\n");
+                if (TrueColorEnabled) Console.Write(WRAP_ON + CURSOR_SHOW + RESET_ALL + "\r\n");
                 Console.ResetColor();
             }
             catch { }
@@ -538,7 +535,7 @@ namespace DerrtyOptimizer
             {
                 if (TrueColorEnabled)
                 {
-                    Console.Write(CURSOR_SHOW + RESET_ALL + "\u001b[2J\u001b[3J\u001b[H");
+                    Console.Write(WRAP_ON + CURSOR_SHOW + RESET_ALL + "\u001b[2J\u001b[3J\u001b[H");
                 }
                 Console.ResetColor();
                 if (!TrueColorEnabled && !Console.IsOutputRedirected)
@@ -637,6 +634,31 @@ namespace DerrtyOptimizer
             return NORM_SEQ + Bg(BG_CANVAS) + Fg(TEXT_PRIMARY) + CLEAR_EOL + "\r\n";
         }
 
+        private static bool IsExactFullWidthBox()
+        {
+            return CurrentWinW > 0 && !CurrentDrawShadow && (CurrentPadLeft + OUTER_WIDTH) >= CurrentWinW;
+        }
+
+        private static string CanvasBoxEol()
+        {
+            if (TrueColorEnabled)
+            {
+                if (IsExactFullWidthBox())
+                {
+                    return NORM_SEQ + Bg(BG_CANVAS) + Fg(TEXT_PRIMARY) + WRAP_ON + "\r\n";
+                }
+                return CanvasEol();
+            }
+
+            bool outRedir = false;
+            try { outRedir = Console.IsOutputRedirected; } catch { }
+            if (!outRedir && CurrentPadLeft == 0 && CurrentWinW == OUTER_WIDTH)
+            {
+                return "";
+            }
+            return Environment.NewLine;
+        }
+
         public static string StripAnsi(string text)
         {
             if (string.IsNullOrEmpty(text)) return "";
@@ -649,19 +671,81 @@ namespace DerrtyOptimizer
             return AnsiRegex.Replace(text, "").Length;
         }
 
+        public static string TruncateAnsi(string text, int maxVisibleWidth)
+        {
+            if (string.IsNullOrEmpty(text) || maxVisibleWidth <= 0) return "";
+            int totalVis = VisibleLength(text);
+            if (totalVis <= maxVisibleWidth) return text;
+
+            bool useEllipsis = (maxVisibleWidth >= 3);
+            int targetVis = useEllipsis ? (maxVisibleWidth - 3) : maxVisibleWidth;
+            StringBuilder sb = new StringBuilder(text.Length);
+            int vis = 0;
+            int i = 0;
+            int n = text.Length;
+            bool hasAnsi = false;
+            bool truncated = false;
+
+            while (i < n)
+            {
+                if (text[i] == '\u001b' && i + 1 < n && text[i + 1] == '[')
+                {
+                    int j = i + 2;
+                    while (j < n && ((text[j] >= '0' && text[j] <= '9') || text[j] == ';'))
+                    {
+                        j++;
+                    }
+                    if (j < n && ((text[j] >= 'A' && text[j] <= 'Z') || (text[j] >= 'a' && text[j] <= 'z')))
+                    {
+                        j++;
+                    }
+                    sb.Append(text, i, j - i);
+                    hasAnsi = true;
+                    i = j;
+                    continue;
+                }
+
+                if (vis < targetVis)
+                {
+                    sb.Append(text[i]);
+                    vis++;
+                    i++;
+                }
+                else
+                {
+                    truncated = true;
+                    break;
+                }
+            }
+
+            if (useEllipsis)
+            {
+                sb.Append("...");
+            }
+            if (truncated && hasAnsi)
+            {
+                sb.Append(NORM_SEQ);
+            }
+            return sb.ToString();
+        }
+
         public static string PadRightAnsi(string text, int totalWidth)
         {
             if (text == null) text = "";
+            if (totalWidth <= 0) return "";
             int len = VisibleLength(text);
-            if (len >= totalWidth) return text;
+            if (len > totalWidth) return TruncateAnsi(text, totalWidth);
+            if (len == totalWidth) return text;
             return text + new string(' ', totalWidth - len);
         }
 
         public static string PadCenterAnsi(string text, int totalWidth)
         {
             if (text == null) text = "";
+            if (totalWidth <= 0) return "";
             int len = VisibleLength(text);
-            if (len >= totalWidth) return text;
+            if (len > totalWidth) return TruncateAnsi(text, totalWidth);
+            if (len == totalWidth) return text;
             int left = (totalWidth - len) / 2;
             int right = totalWidth - len - left;
             return new string(' ', left) + text + new string(' ', right);
@@ -711,6 +795,7 @@ namespace DerrtyOptimizer
 
             CurrentPadLeft = padLeft;
             CurrentDrawShadow = drawShadow;
+            CurrentWinW = winW;
 
             bool inputRedir = false;
             bool outputRedir = false;
@@ -726,8 +811,7 @@ namespace DerrtyOptimizer
                 && !inputRedir
                 && !outputRedir
                 && (winH >= totalFrameHeight)
-                && (winW >= boxWidth)
-                && (winW > boxWidth);
+                && (winW >= boxWidth);
 
             HudLayout layout = new HudLayout();
             layout.WinW = winW;
@@ -748,14 +832,6 @@ namespace DerrtyOptimizer
             layout.BoxLeftCol = padLeft + 1;
             layout.CardInnerCol = padLeft + 5;
             return layout;
-        }
-
-        public static void ComputeLayout(int frameBodyRows, bool centerVertically, out int padLeft, out int padTop, out bool drawShadow)
-        {
-            HudLayout layout = ComputeHudLayout(frameBodyRows, centerVertically);
-            padLeft = layout.PadLeft;
-            padTop = layout.PadTop;
-            drawShadow = layout.DrawShadow;
         }
 
         public static string LeftMargin()
@@ -861,12 +937,18 @@ namespace DerrtyOptimizer
 
             if (TrueColorEnabled)
             {
+                string visSource = outText.StartsWith("\r") ? outText.Substring(1) : outText;
+                bool exactEdge = (CurrentWinW > 0 && VisibleLength(visSource) == CurrentWinW);
+                string eol = exactEdge
+                    ? (NORM_SEQ + Bg(BG_CANVAS) + Fg(TEXT_PRIMARY) + WRAP_ON + "\r\n")
+                    : CanvasEol();
                 Console.Write(
+                    (exactEdge ? WRAP_OFF : "") +
                     (bold ? BOLD_SEQ : NORM_SEQ) +
                     Bg(BG_CANVAS) +
                     Fg(fg) +
                     outText +
-                    CanvasEol());
+                    eol);
             }
             else
             {
@@ -874,11 +956,6 @@ namespace DerrtyOptimizer
                 Console.WriteLine(StripAnsi(outText));
                 Console.ResetColor();
             }
-        }
-
-        public static void WriteLine(string text)
-        {
-            WriteLine(text, TEXT_PRIMARY, false);
         }
 
         public static void WriteEmptyLine()
@@ -950,12 +1027,14 @@ namespace DerrtyOptimizer
                     Bg(BG_CANVAS) +
                     pad +
                     BOLD_SEQ + Fg(CurrentTheme.AccentLight) + CH_DAQ + " " +
-                    NORM_SEQ + Fg(TEXT_PRIMARY) + promptText);
+                    NORM_SEQ + Fg(TEXT_PRIMARY) + promptText +
+                    Fg(CurrentTheme.AccentLight) + " > " +
+                    Fg(TEXT_PRIMARY));
             }
             else
             {
                 Console.ForegroundColor = CurrentTheme.FallbackAccent;
-                Console.Write(pad + CH_DAQ + " " + promptText);
+                Console.Write(pad + CH_DAQ + " " + promptText + " > ");
                 Console.ResetColor();
             }
         }
@@ -1096,16 +1175,14 @@ namespace DerrtyOptimizer
                 {
                     if (isDanger)
                     {
-                        sb.Append(Bold());
                         AppendFg(sb, SEM_ERR);
                         sb.Append(CH_TRI);
                         sb.Append(' ');
-                        sb.Append(Normal());
                         AppendBg(sb, BTN_DANGER_BG);
                         AppendFg(sb, SEM_ERR);
                         sb.Append('[');
                         sb.Append(Bold());
-                        AppendFg(sb, SEM_WARN);
+                        AppendFg(sb, TEXT_PRIMARY);
                         sb.Append(" \u0414\u0430 ");
                         sb.Append(Normal());
                         AppendBg(sb, BTN_DANGER_BG);
@@ -1263,16 +1340,6 @@ namespace DerrtyOptimizer
                 ? "  Отменено (\u00ABН\u00BB = Нет). Для подтверждения: 1, Д, Y или стрелки \u2190/\u2192 + Enter."
                 : "  Отменено (\"Н\" = Нет). Для подтверждения: 1, Д, Y или стрелки <-/-> + Enter.";
             WriteLine(msg, TEXT_SECONDARY, false);
-        }
-
-        public static bool PromptConfirm(string question)
-        {
-            return PromptConfirm(question, false, false);
-        }
-
-        public static bool PromptConfirm(string question, bool defaultYes)
-        {
-            return PromptConfirm(question, defaultYes, false);
         }
 
         public static bool PromptConfirm(string question, bool defaultYes, bool isDanger)
@@ -1446,11 +1513,6 @@ namespace DerrtyOptimizer
             }
         }
 
-        public static char NormalizeCommandChar(char raw, string allowedLatinCommands)
-        {
-            return NormalizeCommandChar(raw, allowedLatinCommands, null);
-        }
-
         public static char NormalizeCommandChar(char raw, string allowedLatinCommands, string semanticRuToLatinPairs)
         {
             if (string.IsNullOrEmpty(allowedLatinCommands))
@@ -1575,11 +1637,6 @@ namespace DerrtyOptimizer
             sb.Append(CanvasEol());
         }
 
-        public static void AppendBottomShadow(StringBuilder sb)
-        {
-            AppendBottomShadow(sb, CurrentTheme);
-        }
-
         public static void AppendHudTop(StringBuilder sb, UiTheme theme, string leftTitle)
         {
             string ver = VersionTag;
@@ -1597,6 +1654,7 @@ namespace DerrtyOptimizer
             int fill = OUTER_WIDTH - leftVis - rightVis;
             if (fill < 1) fill = 1;
 
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
             sb.Append(Bg(theme.Canvas));
             sb.Append(LeftMargin());
             sb.Append(Normal());
@@ -1628,7 +1686,7 @@ namespace DerrtyOptimizer
             sb.Append(BOX_H, 3);
             AppendFg(sb, FRAME_CORNER);
             sb.Append(BOX_TR);
-            sb.Append(CanvasEol());
+            sb.Append(CanvasBoxEol());
         }
 
         public static void AppendHudBottomCore(
@@ -1671,6 +1729,7 @@ namespace DerrtyOptimizer
             int fill = OUTER_WIDTH - leftVis - rightVis;
             if (fill < 1) fill = 1;
 
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
             sb.Append(Normal());
             AppendBg(sb, theme.Panel);
             AppendFg(sb, FRAME_CORNER);
@@ -1744,6 +1803,7 @@ namespace DerrtyOptimizer
             {
                 sb.Append(BOX_BR);
             }
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_ON);
         }
 
         public static void AppendHudBottom(
@@ -1758,7 +1818,7 @@ namespace DerrtyOptimizer
             sb.Append(LeftMargin());
             AppendHudBottomCore(sb, theme, leftNavKey, leftNavLabel, rightTagText, highlightLeftKey);
             AppendRightShadow(sb, theme);
-            sb.Append(CanvasEol());
+            sb.Append(CanvasBoxEol());
             AppendBottomShadow(sb, theme);
         }
 
@@ -1769,6 +1829,7 @@ namespace DerrtyOptimizer
 
         public static void AppendPanelRowCore(StringBuilder sb, UiTheme theme, string innerContent)
         {
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
             sb.Append(Normal());
             AppendBg(sb, theme.Panel);
             AppendFg(sb, FRAME_LIGHT);
@@ -1780,6 +1841,7 @@ namespace DerrtyOptimizer
             AppendBg(sb, theme.Panel);
             AppendFg(sb, FRAME_DARK);
             sb.Append(BOX_V);
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_ON);
         }
 
         public static void AppendPanelRow(StringBuilder sb, UiTheme theme, string innerContent)
@@ -1788,7 +1850,7 @@ namespace DerrtyOptimizer
             sb.Append(LeftMargin());
             AppendPanelRowCore(sb, theme, innerContent);
             AppendRightShadow(sb, theme);
-            sb.Append(CanvasEol());
+            sb.Append(CanvasBoxEol());
         }
 
         public static void AppendPanelEmpty(StringBuilder sb, UiTheme theme)
@@ -1965,6 +2027,7 @@ namespace DerrtyOptimizer
             // 6 строк 3D-логотипа: 9 (Panel) + 63 (3D-логотип) + 10 (Panel) = 82
             for (int y = 0; y < LOGO_3D_ROWS; y++)
             {
+                if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
                 sb.Append(Bg(theme.Canvas));
                 sb.Append(LeftMargin());
                 sb.Append(Normal());
@@ -1980,7 +2043,7 @@ namespace DerrtyOptimizer
                 AppendFg(sb, FRAME_DARK);
                 sb.Append(BOX_V);
                 AppendRightShadow(sb, theme);
-                sb.Append(CanvasEol());
+                sb.Append(CanvasBoxEol());
             }
 
             // 6-я строка 3D-логотипа (полублоки U+2580) сама служит нижним отступом перед [ SYS ]
@@ -1989,11 +2052,6 @@ namespace DerrtyOptimizer
 
             // Ровно 1 пустая строка воздуха под разделителем до карточек
             AppendPanelEmpty(sb, theme);
-        }
-
-        public static void AppendLogoBlock(StringBuilder sb, UiTheme theme, string hwLine)
-        {
-            AppendLogoBlock(sb, theme, hwLine, 0.0, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm:ss"));
         }
 
         public static void AppendSysDivider(StringBuilder sb, UiTheme theme, string hwLine, int ramPct, string timeStr, double phase)
@@ -2005,6 +2063,7 @@ namespace DerrtyOptimizer
             int fill = leftBudget - (11 + hw.Length + 1);
             if (fill < 1) fill = 1;
 
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
             sb.Append(Bg(theme.Canvas));
             sb.Append(LeftMargin());
             sb.Append(Normal());
@@ -2041,12 +2100,7 @@ namespace DerrtyOptimizer
             AppendFg(sb, FRAME_DARK);
             sb.Append(BOX_SR);
             AppendRightShadow(sb, theme);
-            sb.Append(CanvasEol());
-        }
-
-        public static void AppendSysDivider(StringBuilder sb, UiTheme theme, string hwLine)
-        {
-            AppendSysDivider(sb, theme, hwLine, NativeApi.GetRamUsagePercent(), DateTime.Now.ToString("HH:mm:ss"), 0.0);
+            sb.Append(CanvasBoxEol());
         }
 
         public static string BuildWideCardTopInner(UiTheme theme, string titlePrefix, string titleText, string rightTag, bool active)
@@ -2102,16 +2156,6 @@ namespace DerrtyOptimizer
             AppendPanelRow(sb, theme, BuildWideCardTopInner(theme, titlePrefix, titleText, rightTag, active));
         }
 
-        public static void AppendWideCardTop(StringBuilder sb, UiTheme theme, string titlePrefix, string titleText, string rightTag)
-        {
-            AppendWideCardTop(sb, theme, titlePrefix, titleText, rightTag, false);
-        }
-
-        public static void AppendWideCardTop(StringBuilder sb, UiTheme theme, string titlePrefix, string titleText)
-        {
-            AppendWideCardTop(sb, theme, titlePrefix, titleText, "", false);
-        }
-
         public static string BuildWideCardRowInner(UiTheme theme, string content, bool activeCard, bool activeRowBg)
         {
             Rgb leftBorderCol = activeCard ? theme.AccentLight : CARD_BEVEL_LIGHT;
@@ -2133,11 +2177,6 @@ namespace DerrtyOptimizer
         public static void AppendWideCardRow(StringBuilder sb, UiTheme theme, string content, bool activeCard, bool activeRowBg)
         {
             AppendPanelRow(sb, theme, BuildWideCardRowInner(theme, content, activeCard, activeRowBg));
-        }
-
-        public static void AppendWideCardRow(StringBuilder sb, UiTheme theme, string content)
-        {
-            AppendWideCardRow(sb, theme, content, false, false);
         }
 
         public static string BuildWideCardBottomInner(UiTheme theme, bool activeCard)
@@ -2168,11 +2207,6 @@ namespace DerrtyOptimizer
         public static void AppendWideCardBottom(StringBuilder sb, UiTheme theme, bool activeCard)
         {
             AppendPanelRow(sb, theme, BuildWideCardBottomInner(theme, activeCard));
-        }
-
-        public static void AppendWideCardBottom(StringBuilder sb, UiTheme theme)
-        {
-            AppendWideCardBottom(sb, theme, false);
         }
 
         public static void AppendWideCardShadow(StringBuilder sb, UiTheme theme)
@@ -2333,28 +2367,31 @@ namespace DerrtyOptimizer
             int fill = OUTER_WIDTH - VisibleLength(topLeft) - 1;
             if (fill < 1) fill = 1;
 
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
             sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
             sb.Append(topLeft);
             sb.Append(Fg(borderRgb));
             sb.Append(BOX_H, fill);
             sb.Append(BOX_TR);
-            sb.Append(CanvasEol());
+            sb.Append(CanvasBoxEol());
 
             for (int i = 0; i < lines.Length; i++)
             {
+                if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
                 sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
                 sb.Append(Fg(borderRgb) + BOX_V);
                 sb.Append(Bg(theme.Card) + Fg(TEXT_PRIMARY));
                 sb.Append(PadCenterAnsi(lines[i] ?? "", PANEL_INNER));
                 sb.Append(Normal() + Bg(theme.Card) + Fg(borderRgb) + BOX_V);
                 AppendRightShadow(sb, theme);
-                sb.Append(CanvasEol());
+                sb.Append(CanvasBoxEol());
             }
 
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
             sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
             sb.Append(Fg(borderRgb) + BOX_BL + new string(BOX_H, PANEL_INNER) + BOX_BR);
             AppendRightShadow(sb, theme);
-            sb.Append(CanvasEol());
+            sb.Append(CanvasBoxEol());
             AppendBottomShadow(sb, theme);
             FlushFrame(sb);
         }
@@ -2368,30 +2405,122 @@ namespace DerrtyOptimizer
             int fill = OUTER_WIDTH - VisibleLength(topLeft) - 1;
             if (fill < 1) fill = 1;
 
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
             sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
             sb.Append(topLeft);
             sb.Append(Fg(CARD_BEVEL_LIGHT));
             sb.Append(TH_H, fill);
             sb.Append(TH_TR);
-            sb.Append(CanvasEol());
+            sb.Append(CanvasBoxEol());
 
             int count = (rows != null) ? rows.Count : 0;
             for (int i = 0; i < count; i++)
             {
+                if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
                 sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
                 sb.Append(Fg(CARD_BEVEL_LIGHT) + TH_V);
                 sb.Append(Bg(theme.Card) + Fg(TEXT_PRIMARY));
                 sb.Append(PadRightAnsi(rows[i] ?? "", PANEL_INNER));
                 sb.Append(Normal() + Bg(theme.Card) + Fg(CARD_BEVEL_DARK) + TH_V);
                 AppendRightShadow(sb, theme);
-                sb.Append(CanvasEol());
+                sb.Append(CanvasBoxEol());
             }
 
+            if (TrueColorEnabled && IsExactFullWidthBox()) sb.Append(WRAP_OFF);
             sb.Append(Bg(theme.Canvas) + LeftMargin() + Bg(theme.Card));
             sb.Append(Fg(CARD_BEVEL_DARK) + TH_BL + new string(TH_H, PANEL_INNER) + TH_BR);
             AppendRightShadow(sb, theme);
-            sb.Append(CanvasEol());
+            sb.Append(CanvasBoxEol());
             AppendBottomShadow(sb, theme);
+        }
+
+        public static Rgb GetSummaryAccentColor(int okCount, int skippedCount, int errorCount)
+        {
+            if (errorCount > 0)
+            {
+                return (okCount > 0) ? SEM_WARN : SEM_ERR;
+            }
+            if (okCount > 0) return SEM_OK;
+            if (skippedCount > 0) return SEM_WARN;
+            return TEXT_SECONDARY;
+        }
+
+        public static string BuildOperationSummaryLine(string label, int okCount, int skippedCount, int errorCount)
+        {
+            return BuildOperationSummaryLine(label, okCount, skippedCount, errorCount, null);
+        }
+
+        public static string BuildOperationSummaryLine(string label, int okCount, int skippedCount, int errorCount, string extra)
+        {
+            string title = string.IsNullOrEmpty(label) ? "Итог" : label;
+            Rgb badgeCol = GetSummaryAccentColor(okCount, skippedCount, errorCount);
+            Rgb okCol = (okCount > 0) ? SEM_OK : TEXT_SECONDARY;
+            Rgb skipCol = (skippedCount > 0) ? SEM_WARN : TEXT_SECONDARY;
+            Rgb errCol = (errorCount > 0) ? SEM_ERR : TEXT_SECONDARY;
+
+            StringBuilder sb = new StringBuilder(256);
+            sb.Append("  ");
+            sb.Append(Bold());
+            sb.Append(Fg(badgeCol));
+            sb.Append(CH_SQ);
+            sb.Append(' ');
+            sb.Append(Fg(TEXT_PRIMARY));
+            sb.Append(title);
+            sb.Append(':');
+            sb.Append(Normal());
+            sb.Append(' ');
+
+            sb.Append(Fg(TEXT_SECONDARY));
+            sb.Append("Успешно: ");
+            sb.Append(Bold());
+            sb.Append(Fg(okCol));
+            sb.Append(okCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(Normal());
+
+            sb.Append("  ");
+            sb.Append(Fg(BORDER_MUTED));
+            sb.Append(CH_BUL);
+            sb.Append("  ");
+
+            sb.Append(Fg(TEXT_SECONDARY));
+            sb.Append("Пропущено: ");
+            sb.Append(Bold());
+            sb.Append(Fg(skipCol));
+            sb.Append(skippedCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(Normal());
+
+            sb.Append("  ");
+            sb.Append(Fg(BORDER_MUTED));
+            sb.Append(CH_BUL);
+            sb.Append("  ");
+
+            sb.Append(Fg(TEXT_SECONDARY));
+            sb.Append("Ошибок: ");
+            sb.Append(Bold());
+            sb.Append(Fg(errCol));
+            sb.Append(errorCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(Normal());
+
+            if (!string.IsNullOrEmpty(extra))
+            {
+                sb.Append("  ");
+                sb.Append(Fg(TEXT_SECONDARY));
+                sb.Append(extra);
+            }
+
+            return TruncateAnsi(sb.ToString(), 80);
+        }
+
+        public static void WriteOperationSummary(string label, int okCount, int skippedCount, int errorCount)
+        {
+            WriteOperationSummary(label, okCount, skippedCount, errorCount, null);
+        }
+
+        public static void WriteOperationSummary(string label, int okCount, int skippedCount, int errorCount, string extra)
+        {
+            Rgb fallbackCol = GetSummaryAccentColor(okCount, skippedCount, errorCount);
+            string line = BuildOperationSummaryLine(label, okCount, skippedCount, errorCount, extra);
+            WriteLine(line, fallbackCol, false);
         }
     }
 
@@ -2432,6 +2561,7 @@ namespace DerrtyOptimizer
             int pct = (int)Math.Round(((double)current / total) * 100.0);
             string pad = UiCore.LeftMargin();
 
+            string safeLabel = PadFixed(UiCore.TruncatePlain(label, 42), 42);
             if (UiCore.TrueColorEnabled)
             {
                 string line =
@@ -2442,7 +2572,7 @@ namespace DerrtyOptimizer
                     UiCore.Fg(UiCore.CurrentTheme.AccentLight) + new string(CH_BLOCK, filled) +
                     UiCore.Fg(UiCore.BORDER_MUTED) + new string(CH_TRACK, barWidth - filled) +
                     UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("] {0,3}%  ", pct) +
-                    UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(label, 42) +
+                    UiCore.Fg(UiCore.TEXT_SECONDARY) + safeLabel +
                     UiCore.Normal() + UiCore.Bg(UiCore.BG_CANVAS) + UiCore.Fg(UiCore.TEXT_PRIMARY) + UiCore.CLEAR_EOL;
                 Console.Write(line);
             }
@@ -2454,7 +2584,7 @@ namespace DerrtyOptimizer
                 Console.ForegroundColor = ConsoleColor.DarkGray;
                 Console.Write(new string(CH_TRACK, barWidth - filled));
                 Console.ResetColor();
-                Console.Write(string.Format("] {0,3}%  {1}", pct, PadFixed(label, 42)));
+                Console.Write(string.Format("] {0,3}%  {1}", pct, safeLabel));
             }
         }
 
@@ -2494,7 +2624,7 @@ namespace DerrtyOptimizer
                     }
                     else
                     {
-                        string row = "    " + UiCore.Fg(UiCore.TEXT_SECONDARY) + lines[w];
+                        string row = "    " + UiCore.Fg(UiCore.TEXT_PRIMARY) + lines[w];
                         rows.Add(row);
                     }
                 }
@@ -2567,6 +2697,13 @@ namespace DerrtyOptimizer
             if (text == null) text = "";
             if (text.Length > width) return text.Substring(0, width);
             return text.PadRight(width);
+        }
+
+        static string PadLeftFixed(string text, int width)
+        {
+            if (text == null) text = "";
+            if (text.Length > width) return text.Substring(0, width);
+            return text.PadLeft(width);
         }
     }
 }

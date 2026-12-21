@@ -80,7 +80,7 @@ namespace DerrtyOptimizer
                     UiCore.WriteEmptyLine();
                 }
 
-                UiCore.WriteLine("  Этап 2/2: Замер скорости загрузки (4 потока, 8 сек, 1-я сек разгона не учитывается)...", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("  Этап 2/2: Загрузка (4 потока, 8 сек, 1-я сек разгона не учитывается)...", UiCore.TEXT_PRIMARY, false);
 
                 if (ServicePointManager.DefaultConnectionLimit < 8)
                 {
@@ -401,7 +401,7 @@ namespace DerrtyOptimizer
                 }
 
                 if (lost > 0)
-                    tips.Add(MakeTip("ПИНГ", ConsoleColor.Red, "Обнаружена потеря пакетов — в онлайн-шутерах будут лаги. Подключи Ethernet-кабель вместо Wi-Fi."));
+                    tips.Add(MakeTip("ПИНГ", ConsoleColor.Red, "Есть потеря пакетов — проверь кабель, сигнал Wi-Fi и стабильность роутера."));
                 else if (pings.Count > 0 && (pMax - pMin) <= 10)
                     tips.Add(MakeTip("ПИНГ", ConsoleColor.Green, "Пинг стабильный и без потерь — сеть готова к онлайн-играм."));
 
@@ -778,7 +778,7 @@ namespace DerrtyOptimizer
                 {
                     tips.Add(MakeTip("КАНАЛЫ ОЗУ", ConsoleColor.Cyan, string.Format("Список планок через WMI недоступен (часто бывает на распаянной ОЗУ). Текущая скорость чтения: {0:F1} ГБ/с.", readGbs)));
                 }
-                tips.Add(MakeTip("ТОЧНОСТЬ", Accent, "Задержка в .NET заметно выше, чем в AIDA64, из-за промахов TLB на 64 МБ буфере и проверок границ массива — значение удобно для сравнения «до/после», а для точных таймингов используй AIDA64 и ZenTimings."));
+                tips.Add(MakeTip("ТОЧНОСТЬ", Accent, "Значение в .NET выше AIDA64 (из-за TLB и проверок .NET) и подходит для сравнения «до/после». Точные тайминги смотри в AIDA64 / ZenTimings."));
                 DrawAdviceBox("СОВЕТ", tips);
             }
             catch (OutOfMemoryException)

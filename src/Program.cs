@@ -113,7 +113,7 @@ namespace DerrtyOptimizer
         static readonly string SystemDriveRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
         static readonly string WindowsTempDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp");
         static readonly string SystemPsModulesDir = Path.Combine(SystemDir, @"WindowsPowerShell\v1.0\Modules");
-        static readonly string BackupDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DerrtyOptimizer");
+        internal static readonly string BackupDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DerrtyOptimizer");
         static readonly string BackupPath = Path.Combine(BackupDir, "derrty_backup.txt");
         static readonly string GamesListPath = Path.Combine(BackupDir, "games.txt");
 
@@ -220,6 +220,28 @@ namespace DerrtyOptimizer
         {
             AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
             {
+                try
+                {
+                    Exception uex = (e != null) ? (e.ExceptionObject as Exception) : null;
+                    if (uex != null)
+                    {
+                        SessionLog.Error("CRASH", "Неперехваченное исключение (AppDomain)", uex);
+                    }
+                    else if (e != null && e.ExceptionObject != null)
+                    {
+                        SessionLog.Error("CRASH", "Неперехваченное исключение (AppDomain): " + e.ExceptionObject.ToString());
+                    }
+                    else
+                    {
+                        SessionLog.Error("CRASH", "Неперехваченное исключение (AppDomain)");
+                    }
+                    if (e == null || e.IsTerminating)
+                    {
+                        SessionLog.Close();
+                    }
+                }
+                catch { }
+
                 UiCore.ResetForExit();
                 try
                 {
@@ -348,22 +370,37 @@ namespace DerrtyOptimizer
                 DetectedLaptop = DetectLaptop();
                 HasModernStandby = DetectModernStandby();
 
+                SessionLog.Initialize();
+                SessionLog.Info("APP", string.Format(
+                    "Старт Optimizer by DERRTY {0} | OS={1} | Устройство={2} | S0ix={3} | TrueColor={4}",
+                    APP_VERSION,
+                    GetWindowsFullLabel(),
+                    DetectedLaptop ? "Laptop" : "Desktop",
+                    HasModernStandby ? "Да" : "Нет",
+                    UiCore.TrueColorEnabled ? "Да" : "Нет"));
+
                 while (true)
                 {
                     int startChoice = SelectDeviceProfile();
                     if (startChoice == 0)
                     {
                         cleanExit = true;
+                        SessionLog.Info("APP", "Выход из программы (стартовый экран)");
                         return;
                     }
                     if (startChoice == 3)
                     {
+                        SessionLog.Info("APP", "Выбран режим: BENCHMARK HUB");
                         Accent = UiCore.ThemeBenchmark.FallbackAccent;
                         UiCore.SetTheme(UiCore.ThemeBenchmark);
                         Console.Title = "Optimizer by DERRTY " + APP_VERSION + "  //  BENCHMARKS";
                         MenuBenchmarks();
+                        SessionLog.Info("APP", "Выход из режима: BENCHMARK HUB");
                         continue;
                     }
+
+                    string activeMode = IsLaptop ? "LAPTOP" : (ForceDesktopOverride ? "DESKTOP (override)" : "DESKTOP");
+                    SessionLog.Info("APP", "Выбран режим: " + activeMode);
 
                     int lastMainFocus = 1;
                     bool inMainMenu = true;
@@ -383,13 +420,17 @@ namespace DerrtyOptimizer
                             case 8:  MenuMsiMode(); break;
                             case 9:  MenuPowerAndTimer(); break;
                             case 10: MenuBackupAndRollback(); break;
-                            case 0:  inMainMenu = false; break;
+                            case 0:
+                                SessionLog.Info("APP", "Возврат на стартовый экран из режима: " + activeMode);
+                                inMainMenu = false;
+                                break;
                         }
                     }
                 }
             }
             catch (Exception ex)
             {
+                SessionLog.Error("CRASH", "Необработанное исключение в Main", ex);
                 UiCore.ResetForExit();
                 try
                 {
@@ -413,6 +454,12 @@ namespace DerrtyOptimizer
             }
             finally
             {
+                if (!cleanExit)
+                {
+                    SessionLog.Warn("APP", "Завершение сессии (нештатный выход)");
+                }
+                SessionLog.Close();
+
                 if (cleanExit)
                 {
                     UiCore.ShutdownConsole();
@@ -435,13 +482,6 @@ namespace DerrtyOptimizer
         }
 
         // ==================== СТАРТОВЫЙ ЭКРАН ====================
-        static bool IsYesInput(string raw)
-        {
-            if (string.IsNullOrEmpty(raw)) return false;
-            string s = raw.Trim().ToUpperInvariant();
-            return s == "Y" || s == "YES" || s == "Д" || s == "ДА";
-        }
-
         static bool IsLaptopProtected()
         {
             return IsLaptop || (DetectedLaptop && !ForceDesktopOverride);
@@ -597,7 +637,7 @@ namespace DerrtyOptimizer
             return UiCore.BuildHalfCardPairRows(
                 theme,
                 "1", "DESKTOP", !detectedLaptop ? "РЕКОМ." : "", focused == 1,
-                "Настольный ПК \u2022 Максимум FPS",
+                "Настольный ПК \u2022 Игровой профиль",
                 "Питание AC, Game Mode, Твики",
                 "2", "LAPTOP", detectedLaptop ? "РЕКОМ." : "", focused == 2,
                 "Ноутбук \u2022 Защита S0ix и АКБ",
@@ -666,7 +706,7 @@ namespace DerrtyOptimizer
 
             if (kind == HudMenuKind.StartHub)
             {
-                string leftTitle = "  " + UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБЕРИТЕ РЕЖИМ РАБОТЫ" + UiCore.Normal();
+                string leftTitle = "  " + UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБЕРИ РЕЖИМ РАБОТЫ" + UiCore.Normal();
                 string detectText = detectedLaptop
                     ? "Обнаружено: Ноутбук (рекомендуем 2)"
                     : "Обнаружено: ПК (рекомендуем 1)";
@@ -1346,8 +1386,9 @@ namespace DerrtyOptimizer
             return sb.ToString().Trim();
         }
 
-        static void RunLive(string exePath, string args)
+        static int RunLive(string exePath, string args)
         {
+            int exitCode = -1;
             bool prevCritical = CriticalWorkRunning;
             CriticalWorkRunning = true;
             try
@@ -1360,14 +1401,21 @@ namespace DerrtyOptimizer
                 }
                 using (Process p = Process.Start(psi))
                 {
-                    if (p != null) p.WaitForExit();
+                    if (p != null)
+                    {
+                        p.WaitForExit();
+                        exitCode = p.ExitCode;
+                    }
                 }
                 UiCore.RestoreCanvasState();
+                return exitCode;
             }
             catch (Exception ex)
             {
                 UiCore.RestoreCanvasState();
+                SessionLog.Error("PROC", "Ошибка запуска " + Path.GetFileName(exePath), ex);
                 UiCore.WriteLine("  Ошибка запуска " + Path.GetFileName(exePath) + ": " + ex.Message, UiCore.SEM_ERR, true);
+                return -1;
             }
             finally
             {

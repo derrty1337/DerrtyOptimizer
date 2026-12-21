@@ -16,158 +16,201 @@ namespace DerrtyOptimizer
         // ==================== [10] БЭКАП И ОТКАТ ====================
         static void MenuBackupAndRollback()
         {
-            UiCore.BeginScreen("БЭКАП, ОТКАТ И ТОЧКА ВОССТАНОВЛЕНИЯ");
+            string statusMsg = "";
+            Rgb statusCol = UiCore.SEM_ERR;
 
-            string secErr;
-            bool secOk = ValidateExistingBackupSecurity(out secErr);
-            bool canRepairAcl = !secOk && CanRepairBackupAcl();
-            string valErr = "";
-            bool hasValid = secOk && HasValidBackup(out valErr);
+            while (true)
+            {
+                UiCore.BeginScreen("БЭКАП, ОТКАТ И ТОЧКА ВОССТАНОВЛЕНИЯ");
 
-            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Откатить настройки оптимизатора (вернуть как было)", UiCore.TEXT_PRIMARY, false);
-            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Создать точку восстановления Windows", UiCore.TEXT_PRIMARY, false);
-            if (canRepairAcl)
-            {
-                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.SEM_WARN) + " Починить права доступа (ACL) папки бэкапа", UiCore.SEM_WARN, false);
-            }
-            UiCore.WriteLine("    [0] Назад в меню", UiCore.TEXT_SECONDARY, false);
+                string secErr;
+                bool secOk = ValidateExistingBackupSecurity(out secErr);
+                bool canRepairAcl = !secOk && CanRepairBackupAcl();
+                string valErr = "";
+                bool hasValid = secOk && HasValidBackup(out valErr);
 
-            List<AdviceItem> tips = new List<AdviceItem>();
-            if (!secOk)
-            {
-                string aclMsg = "Папка или файл бэкапа не прошли проверку безопасности: " + secErr + ".";
-                if (canRepairAcl) aclMsg += " Владелец — Администратор/SYSTEM, нажми [3] для безопасной починки прав ACL.";
-                tips.Add(MakeTip("ОШИБКА ДОСТУПА", ConsoleColor.Red, aclMsg));
-            }
-            else if (hasValid)
-            {
-                tips.Add(MakeTip("ОТКАТ", ConsoleColor.Green, "Защищённая резервная копия найдена (" + BackupPath + "). Нажми [1], чтобы вернуть всё как было."));
-            }
-            else if (File.Exists(BackupPath))
-            {
-                tips.Add(MakeTip("ПОВРЕЖДЕНИЕ", ConsoleColor.Red, "Файл бэкапа повреждён (" + valErr + "). Откат заблокирован для защиты системы."));
-            }
-            else
-            {
-                tips.Add(MakeTip("ОТКАТ", ConsoleColor.Yellow, "Резервная копия ещё не создана \u2014 она появится автоматически при первом применении настроек в [1], [6], [7], [8] или [9]."));
-            }
-            tips.Add(MakeTip("ТОЧКА WINDOWS", Accent, "Нажми [2] перед установкой новых драйверов или крупных обновлений — это полная страховка всей системы."));
-            DrawAdviceBox("СОВЕТ", tips);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Откатить настройки оптимизатора (вернуть как было)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Создать точку восстановления Windows", UiCore.TEXT_PRIMARY, false);
+                if (canRepairAcl)
+                {
+                    UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.SEM_WARN) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.SEM_WARN) + " Починить права доступа (ACL) папки бэкапа", UiCore.SEM_WARN, false);
+                }
+                UiCore.WriteLine("    [0] Назад в меню", UiCore.TEXT_SECONDARY, false);
 
-            UiCore.WritePrompt("Выбор | Esc \u2014 назад");
-            bool escaped;
-            string rawCh = ReadLineOrEsc(out escaped);
-            if (escaped || rawCh == null) return;
-            string ch = rawCh.Trim();
-            if (ch == "0" || ch.Length == 0) return;
-
-            if (ch == "1")
-            {
+                List<AdviceItem> tips = new List<AdviceItem>();
                 if (!secOk)
                 {
-                    UiCore.WriteEmptyLine();
-                    UiCore.WriteLine("  Откат заблокирован проверкой безопасности: " + secErr, UiCore.SEM_ERR, true);
+                    string aclMsg = "Папка или файл бэкапа не прошли проверку безопасности: " + secErr + ".";
+                    if (canRepairAcl) aclMsg += " Владелец — Администратор/SYSTEM, нажми [3] для безопасной починки прав ACL.";
+                    tips.Add(MakeTip("ОШИБКА ДОСТУПА", ConsoleColor.Red, aclMsg));
                 }
-                else if (!hasValid)
+                else if (hasValid)
                 {
-                    UiCore.WriteEmptyLine();
-                    UiCore.WriteLine("  Файл резервной копии не найден или повреждён" + (valErr.Length > 0 ? (" (" + valErr + ").") : "."), UiCore.SEM_WARN, false);
+                    tips.Add(MakeTip("ОТКАТ", ConsoleColor.Green, "Защищённая резервная копия найдена (" + BackupPath + "). Нажми [1], чтобы вернуть всё как было."));
+                }
+                else if (File.Exists(BackupPath))
+                {
+                    tips.Add(MakeTip("ПОВРЕЖДЕНИЕ", ConsoleColor.Red, "Файл бэкапа повреждён (" + valErr + "). Откат заблокирован для защиты системы."));
                 }
                 else
                 {
-                    UiCore.WriteEmptyLine();
-                    UiCore.WriteLine("  [!] Будут восстановлены исходные параметры реестра, питания и MSI из бэкапа.", UiCore.SEM_WARN, true);
-                    if (!UiCore.PromptConfirm("Выполнить полный откат настроек оптимизатора?", false, true))
+                    tips.Add(MakeTip("ОТКАТ", ConsoleColor.Yellow, "Резервная копия ещё не создана \u2014 она появится автоматически при первом применении настроек в [1], [6], [7], [8] или [9]."));
+                }
+                tips.Add(MakeTip("ТОЧКА WINDOWS", Accent, "Нажми [2] перед установкой драйверов или обновлений, чтобы сохранить резервную точку ОС."));
+                DrawAdviceBox("СОВЕТ", tips);
+
+                if (statusMsg.Length > 0)
+                {
+                    UiCore.WriteLine("  " + statusMsg, statusCol, false);
+                }
+
+                string rangeText = canRepairAcl ? "[0-3]" : "[0-2]";
+                UiCore.WritePrompt("Выбор " + rangeText + " | Esc \u2014 назад");
+                bool escaped;
+                string rawCh = ReadLineOrEsc(out escaped);
+                if (escaped || rawCh == null) return;
+                string ch = rawCh.Trim();
+                if (ch == "0") return;
+                if (ch.Length == 0)
+                {
+                    statusMsg = "";
+                    continue;
+                }
+
+                statusMsg = "";
+                if (ch == "1")
+                {
+                    if (!secOk)
                     {
-                        UiCore.WriteLine("  Отменено. Ничего не изменено.", UiCore.TEXT_SECONDARY, false);
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  " + UiCore.TruncatePlain("Откат заблокирован проверкой безопасности: " + secErr, 78), UiCore.SEM_ERR, true);
+                        Pause();
+                    }
+                    else if (!hasValid)
+                    {
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  " + UiCore.TruncatePlain("Файл резервной копии не найден или повреждён" + (valErr.Length > 0 ? (" (" + valErr + ").") : "."), 78), UiCore.SEM_WARN, false);
+                        Pause();
                     }
                     else
                     {
-                        int restored, errors, msiMissing;
-                        RestoreBackup(out restored, out errors, out msiMissing);
+                        UiCore.WriteEmptyLine();
+                        UiCore.WriteLine("  [!] Будут восстановлены исходные параметры реестра, питания и MSI из бэкапа.", UiCore.SEM_WARN, true);
+                        if (!UiCore.PromptConfirm("Выполнить полный откат настроек оптимизатора?", false, true))
+                        {
+                            statusMsg = "Отменено. Ничего не изменено.";
+                            statusCol = UiCore.TEXT_SECONDARY;
+                            continue;
+                        }
+
+                        int restored, skipped, errors, msiMissing;
+                        SessionLog.Info("BACKUP", "Запуск полного отката настроек из бэкапа");
+                        RestoreBackup(out restored, out skipped, out errors, out msiMissing);
                         UiCore.WriteEmptyLine();
                         if (restored > 0 && errors == 0)
                         {
-                            UiCore.WriteLine(string.Format("  Успешно восстановлено параметров: {0}. Перезагрузи систему для полного применения.", restored), UiCore.SEM_OK, true);
+                            UiCore.WriteLine("  Откат завершён. Перезагрузи ПК для применения изменений.", UiCore.SEM_OK, true);
+                        }
+                        else if (restored == 0 && errors == 0 && skipped > 0)
+                        {
+                            UiCore.WriteLine("  Все параметры уже совпадают с бэкапом (изменений не потребовалось).", UiCore.SEM_OK, true);
                         }
                         else if (restored > 0)
                         {
-                            UiCore.WriteLine(string.Format("  Восстановлено: {0}, ошибок: {1}. Перезагрузи систему.", restored, errors), UiCore.SEM_WARN, true);
+                            UiCore.WriteLine("  Откат завершён частично (есть ошибки). Перезагрузи систему.", UiCore.SEM_WARN, true);
                         }
                         else
                         {
-                            UiCore.WriteLine("  Не удалось восстановить параметры (ошибок: " + errors + ").", UiCore.SEM_ERR, true);
+                            UiCore.WriteLine("  Не удалось восстановить параметры.", UiCore.SEM_ERR, true);
                         }
+                        UiCore.WriteOperationSummary("Итог отката", restored, skipped, errors);
                         if (msiMissing > 0)
                         {
                             UiCore.WriteLine("  Пропущено PCI-устройств из бэкапа MSI (нет в системе): " + msiMissing + ".", UiCore.TEXT_SECONDARY, false);
                         }
+                        string logRestore = string.Format(
+                            "Откат завершён: успешно={0}, пропущено={1}, ошибок={2}, msiMissing={3}",
+                            restored, skipped, errors, msiMissing);
+                        if (errors > 0) SessionLog.Warn("BACKUP", logRestore);
+                        else SessionLog.Info("BACKUP", logRestore);
+                        Pause();
                     }
                 }
-            }
-            else if (ch == "2")
-            {
-                UiCore.WriteEmptyLine();
-                UiCore.WriteLine("  Включаю Защиту системы (если выключена) и создаю точку восстановления для " + SystemDriveRoot + "...", UiCore.TEXT_PRIMARY, false);
-                UiCore.WriteLine("  Это может занять 10-30 секунд...", UiCore.TEXT_SECONDARY, false);
+                else if (ch == "2")
+                {
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  Включаю Защиту системы (если выключена) и создаю точку восстановления для " + SystemDriveRoot + "...", UiCore.TEXT_PRIMARY, false);
+                    UiCore.WriteLine("  Это может занять 10-30 секунд...", UiCore.TEXT_SECONDARY, false);
 
-                string safeDrive = SystemDriveRoot.Replace("'", "");
-                string psArgs = "-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; $w=$null; " +
-                    "Enable-ComputerRestore -Drive '" + safeDrive + "'; " +
-                    "Checkpoint-Computer -Description 'DERRTY Optimizer Backup' -RestorePointType 'MODIFY_SETTINGS' -WarningVariable w; " +
-                    "if ($w -and $w.Count -gt 0) { Write-Output ('WARN:' + ($w -join ' ')); exit 2 }; " +
-                    "Write-Output 'RP_OK'\"";
+                    string safeDrive = SystemDriveRoot.Replace("'", "");
+                    string psArgs = "-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; $w=$null; " +
+                        "Enable-ComputerRestore -Drive '" + safeDrive + "'; " +
+                        "Checkpoint-Computer -Description 'DERRTY Optimizer Backup' -RestorePointType 'MODIFY_SETTINGS' -WarningVariable w; " +
+                        "if ($w -and $w.Count -gt 0) { Write-Output ('WARN:' + ($w -join ' ')); exit 2 }; " +
+                        "Write-Output 'RP_OK'\"";
 
-                int rpCode;
-                string rpErr;
-                string rpOut = RunCmdFull(ExePowerShell, psArgs, 120000, out rpCode, out rpErr).Trim();
+                    int rpCode;
+                    string rpErr;
+                    SessionLog.Info("BACKUP", "Создание точки восстановления Windows для " + SystemDriveRoot);
+                    string rpOut = RunCmdFull(ExePowerShell, psArgs, 120000, out rpCode, out rpErr).Trim();
 
-                if (rpCode == 0 && rpOut.IndexOf("RP_OK", StringComparison.Ordinal) >= 0)
-                {
-                    UiCore.WriteLine("  Точка восстановления Windows успешно создана!", UiCore.SEM_OK, true);
+                    if (rpCode == 0 && rpOut.IndexOf("RP_OK", StringComparison.Ordinal) >= 0)
+                    {
+                        SessionLog.Info("BACKUP", "Точка восстановления Windows успешно создана");
+                        UiCore.WriteLine("  Точка восстановления Windows создана.", UiCore.SEM_OK, true);
+                    }
+                    else if (rpCode == 2)
+                    {
+                        string warnText = rpOut;
+                        int wi = warnText.IndexOf("WARN:", StringComparison.Ordinal);
+                        if (wi >= 0) warnText = warnText.Substring(wi + 5).Trim();
+                        SessionLog.Warn("BACKUP", "Точка восстановления не создана (лимит 24 ч.): " + warnText);
+                        UiCore.WriteLine("  Точка восстановления не создана (ограничение Windows: не чаще 1 раза в 24 ч.):", UiCore.SEM_WARN, true);
+                        if (warnText.Length > 0) UiCore.WriteLine("  " + UiCore.TruncatePlain(warnText.Replace("\r", " ").Replace("\n", " "), 78), UiCore.SEM_WARN, false);
+                    }
+                    else
+                    {
+                        string detail = !string.IsNullOrEmpty(rpErr.Trim()) ? rpErr.Trim() : rpOut;
+                        SessionLog.Error("BACKUP", "Ошибка создания точки восстановления (код " + rpCode + "): " + detail);
+                        UiCore.WriteLine("  Не удалось создать точку восстановления (код " + rpCode + ").", UiCore.SEM_ERR, true);
+                        if (detail.Length > 0) UiCore.WriteLine("  " + UiCore.TruncatePlain(detail.Replace("\r", " ").Replace("\n", " "), 78), UiCore.SEM_ERR, false);
+                    }
+                    Pause();
                 }
-                else if (rpCode == 2)
+                else if (ch == "3" && canRepairAcl)
                 {
-                    string warnText = rpOut;
-                    int wi = warnText.IndexOf("WARN:", StringComparison.Ordinal);
-                    if (wi >= 0) warnText = warnText.Substring(wi + 5).Trim();
-                    UiCore.WriteLine("  Точка восстановления не создана (ограничение Windows: не чаще 1 раза в 24 ч.):", UiCore.SEM_WARN, true);
-                    if (warnText.Length > 0) UiCore.WriteLine("  " + warnText, UiCore.SEM_WARN, false);
-                }
-                else
-                {
-                    string detail = !string.IsNullOrEmpty(rpErr.Trim()) ? rpErr.Trim() : rpOut;
-                    UiCore.WriteLine("  Не удалось создать точку восстановления (код " + rpCode + ").", UiCore.SEM_ERR, true);
-                    if (detail.Length > 0) UiCore.WriteLine("  " + detail, UiCore.SEM_ERR, false);
-                }
-            }
-            else if (ch == "3" && canRepairAcl)
-            {
-                UiCore.WriteEmptyLine();
-                UiCore.WriteLine("  [!] Права доступа (ACL) папки и файлов бэкапа будут сброшены на Administrators/SYSTEM.", UiCore.SEM_WARN, true);
-                if (!UiCore.PromptConfirm("Починить права доступа (ACL) папки бэкапа сейчас?", false, true))
-                {
-                    UiCore.WriteLine("  Отменено. Ничего не изменено.", UiCore.TEXT_SECONDARY, false);
-                }
-                else
-                {
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteLine("  [!] Права ACL папки и файлов бэкапа будут сброшены на Administrators/SYSTEM.", UiCore.SEM_WARN, true);
+                    if (!UiCore.PromptConfirm("Починить права доступа (ACL) папки бэкапа сейчас?", false, true))
+                    {
+                        statusMsg = "Отменено. Ничего не изменено.";
+                        statusCol = UiCore.TEXT_SECONDARY;
+                        continue;
+                    }
+
                     string repErr;
                     UiCore.WriteEmptyLine();
                     if (TryRepairBackupAcl(out repErr))
                     {
-                        UiCore.WriteLine("  Права доступа (ACL) папки и файла бэкапа успешно исправлены!", UiCore.SEM_OK, true);
+                        SessionLog.Info("BACKUP", "Права доступа (ACL) папки и файла бэкапа исправлены");
+                        UiCore.WriteLine("  Права доступа (ACL) папки и файла бэкапа исправлены.", UiCore.SEM_OK, true);
                     }
                     else
                     {
-                        UiCore.WriteLine("  Не удалось починить права доступа: " + repErr, UiCore.SEM_ERR, true);
+                        SessionLog.Error("BACKUP", "Не удалось починить права доступа (ACL) бэкапа: " + repErr);
+                        UiCore.WriteLine("  " + UiCore.TruncatePlain("Не удалось починить права доступа: " + repErr, 78), UiCore.SEM_ERR, true);
                     }
+                    Pause();
+                }
+                else
+                {
+                    statusMsg = "Неверный ввод. Доступно " + rangeText + " (Esc \u2014 назад).";
+                    statusCol = UiCore.SEM_ERR;
                 }
             }
-
-            Pause();
         }
 
-        static bool IsPrivilegedSid(IdentityReference idRef)
+        internal static bool IsPrivilegedSid(IdentityReference idRef)
         {
             SecurityIdentifier sid = idRef as SecurityIdentifier;
             if (sid == null) return false;
@@ -175,7 +218,7 @@ namespace DerrtyOptimizer
                    sid.IsWellKnown(WellKnownSidType.LocalSystemSid);
         }
 
-        static bool HasNonAdminWriteRules(FileSystemSecurity fsSec)
+        internal static bool HasNonAdminWriteRules(FileSystemSecurity fsSec)
         {
             const uint DANGEROUS_RIGHTS =
                 (uint)(FileSystemRights.WriteData |
@@ -201,6 +244,30 @@ namespace DerrtyOptimizer
                     return true;
             }
             return false;
+        }
+
+        internal static DirectorySecurity BuildAdminOnlyDirectorySecurity()
+        {
+            SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            DirectorySecurity ds = new DirectorySecurity();
+            ds.SetOwner(admins);
+            ds.SetAccessRuleProtection(true, false);
+            ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            return ds;
+        }
+
+        internal static FileSecurity BuildAdminOnlyFileSecurity()
+        {
+            SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            FileSecurity fs = new FileSecurity();
+            fs.SetOwner(admins);
+            fs.SetAccessRuleProtection(true, false);
+            fs.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+            fs.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+            return fs;
         }
 
         static bool ValidateExistingBackupSecurity(out string error)
@@ -451,22 +518,35 @@ namespace DerrtyOptimizer
             error = "";
             try
             {
+                bool createdBaseDir = false;
+                DirectorySecurity createdDirSec = null;
                 if (!Directory.Exists(BackupDir))
                 {
-                    if (HasReparsePointInPath(Path.GetDirectoryName(BackupDir)))
+                    string parentDir = Path.GetDirectoryName(BackupDir);
+                    if (string.IsNullOrEmpty(parentDir) || HasReparsePointInPath(parentDir))
                     {
                         error = "обнаружен ReparsePoint в ProgramData";
                         return false;
                     }
-                    SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-                    SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                    DirectorySecurity ds = new DirectorySecurity();
-                    ds.SetOwner(admins);
-                    ds.SetAccessRuleProtection(true, false);
-                    ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                    ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                    Directory.CreateDirectory(BackupDir, ds);
-                    Directory.SetAccessControl(BackupDir, ds);
+                    createdDirSec = BuildAdminOnlyDirectorySecurity();
+                    Directory.CreateDirectory(BackupDir, createdDirSec);
+                    createdBaseDir = true;
+                }
+
+                if (createdBaseDir)
+                {
+                    if (HasReparsePointInPath(BackupDir))
+                    {
+                        error = "обнаружен ReparsePoint в пути " + fileLabel;
+                        return false;
+                    }
+                    DirectorySecurity checkDs = Directory.GetAccessControl(BackupDir);
+                    if (!IsPrivilegedSid(checkDs.GetOwner(typeof(SecurityIdentifier))))
+                    {
+                        error = "владелец папки ProgramData\\DerrtyOptimizer не Administrators/SYSTEM";
+                        return false;
+                    }
+                    Directory.SetAccessControl(BackupDir, createdDirSec);
                 }
 
                 if (ValidateProtectedFileSecurity(filePath, fileLabel, out error))
@@ -484,10 +564,12 @@ namespace DerrtyOptimizer
                         string repErr;
                         if (TryRepairProtectedFileAcl(filePath, fileLabel, out repErr))
                         {
+                            SessionLog.Info("BACKUP", "Исправлены права доступа (ACL) для " + fileLabel);
                             UiCore.WriteLine("  Права доступа (ACL) исправлены.", UiCore.SEM_OK, true);
                             error = "";
                             return true;
                         }
+                        SessionLog.Error("BACKUP", "Не удалось починить ACL для " + fileLabel + ": " + repErr);
                         error = repErr;
                     }
                 }
@@ -557,22 +639,35 @@ namespace DerrtyOptimizer
             error = "";
             try
             {
+                bool createdBaseDir = false;
+                DirectorySecurity createdDirSec = null;
                 if (!Directory.Exists(BackupDir))
                 {
-                    if (HasReparsePointInPath(Path.GetDirectoryName(BackupDir)))
+                    string parentDir = Path.GetDirectoryName(BackupDir);
+                    if (string.IsNullOrEmpty(parentDir) || HasReparsePointInPath(parentDir))
                     {
                         error = "обнаружен ReparsePoint в ProgramData";
                         return false;
                     }
-                    SecurityIdentifier admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-                    SecurityIdentifier system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                    DirectorySecurity ds = new DirectorySecurity();
-                    ds.SetOwner(admins);
-                    ds.SetAccessRuleProtection(true, false);
-                    ds.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                    ds.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                    Directory.CreateDirectory(BackupDir, ds);
-                    Directory.SetAccessControl(BackupDir, ds);
+                    createdDirSec = BuildAdminOnlyDirectorySecurity();
+                    Directory.CreateDirectory(BackupDir, createdDirSec);
+                    createdBaseDir = true;
+                }
+
+                if (createdBaseDir)
+                {
+                    if (HasReparsePointInPath(BackupDir))
+                    {
+                        error = "обнаружен ReparsePoint в пути бэкапа";
+                        return false;
+                    }
+                    DirectorySecurity checkDs = Directory.GetAccessControl(BackupDir);
+                    if (!IsPrivilegedSid(checkDs.GetOwner(typeof(SecurityIdentifier))))
+                    {
+                        error = "владелец папки бэкапа не Administrators/SYSTEM";
+                        return false;
+                    }
+                    Directory.SetAccessControl(BackupDir, createdDirSec);
                 }
                 return ValidateExistingBackupSecurity(out error);
             }
@@ -763,18 +858,15 @@ namespace DerrtyOptimizer
                     string repErr;
                     if (TryRepairBackupAcl(out repErr))
                     {
+                        SessionLog.Info("BACKUP", "Исправлены права доступа (ACL) папки и файла бэкапа");
                         UiCore.WriteLine("  Права доступа (ACL) исправлены.", UiCore.SEM_OK, true);
                         return EnsureBackupExistsEx(pendingMsiLine, pendingRegLines, out error);
                     }
+                    SessionLog.Error("BACKUP", "Не удалось починить ACL бэкапа: " + repErr);
                     error = repErr;
                 }
             }
             return false;
-        }
-
-        static bool EnsureBackupExists(out string error)
-        {
-            return EnsureBackupExistsEx(null, null, out error);
         }
 
         static bool EnsureBackupExistsEx(string pendingMsiLine, List<string> pendingRegLines, out string error)
@@ -1283,11 +1375,13 @@ namespace DerrtyOptimizer
                     File.Move(tmpPath, BackupPath);
                 }
                 tmpPath = null;
+                SessionLog.Info("BACKUP", "Бэкап сохранён/обновлён (записей: " + entryCount.ToString(CultureInfo.InvariantCulture) + ")");
                 return true;
             }
             catch (Exception ex)
             {
                 error = ex.Message;
+                SessionLog.Error("BACKUP", "Ошибка сохранения бэкапа", ex);
                 return false;
             }
             finally
@@ -1300,9 +1394,10 @@ namespace DerrtyOptimizer
             }
         }
 
-        static void RestoreBackup(out int restored, out int errors, out int msiMissing)
+        static void RestoreBackup(out int restored, out int skipped, out int errors, out int msiMissing)
         {
             restored = 0;
+            skipped = 0;
             errors = 0;
             msiMissing = 0;
             Guid legacyScheme = Guid.Empty;
@@ -1314,6 +1409,7 @@ namespace DerrtyOptimizer
 
             if (!ValidateBackupFile(out lines, out hasSha, out vErr))
             {
+                SessionLog.Error("BACKUP", "Откат остановлен: проверка бэкапа не пройдена (" + vErr + ")");
                 errors = 1;
                 return;
             }
@@ -1382,15 +1478,23 @@ namespace DerrtyOptimizer
                             }
 
                             if (!IsAllowedPowerSpec(subG, setG)) { errors++; continue; }
-                            if (rawVal == "SKIP" || rawVal == "ABSENT") continue;
-                            if (!PowerSchemeExists(targetScheme)) continue;
+                            if (rawVal == "SKIP" || rawVal == "ABSENT") { skipped++; continue; }
+                            if (!PowerSchemeExists(targetScheme)) { skipped++; continue; }
 
                             uint pVal;
                             if (uint.TryParse(rawVal, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out pVal))
                             {
-                                WritePowerAcOrThrow(targetScheme, subG, setG, pVal);
-                                restored++;
-                                anyPowerRestored = true;
+                                uint curVal;
+                                if (TryReadPowerIndex(targetScheme, subG, setG, true, out curVal) && curVal == pVal)
+                                {
+                                    skipped++;
+                                }
+                                else
+                                {
+                                    WritePowerAcOrThrow(targetScheme, subG, setG, pVal);
+                                    restored++;
+                                    anyPowerRestored = true;
+                                }
                             }
                             else
                             {
@@ -1407,6 +1511,7 @@ namespace DerrtyOptimizer
                                 string entrySid = parts[1].Substring(5);
                                 if (entrySid.Length == 0 || !entrySid.Equals(curUserSid, StringComparison.OrdinalIgnoreCase))
                                 {
+                                    skipped++;
                                     continue;
                                 }
                                 hive = RegistryHive.CurrentUser;
@@ -1419,21 +1524,41 @@ namespace DerrtyOptimizer
                             string valData = parts[5];
 
                             if (!IsAllowedRegSpec(hive, subKey, valName)) { errors++; continue; }
-                            if (kindStr == "SKIP") continue;
-                            if (IsDynamicHardwareRegKey(hive, subKey) && !RegKeyExists(hive, subKey)) continue;
+                            if (kindStr == "SKIP") { skipped++; continue; }
+                            if (IsDynamicHardwareRegKey(hive, subKey) && !RegKeyExists(hive, subKey)) { skipped++; continue; }
 
                             if (kindStr == "ABSENT")
                             {
-                                DeleteRegValue(hive, subKey, valName);
-                                restored++;
+                                string curKind, curVal;
+                                RegReadStatus curSt = TryReadRegTyped(hive, subKey, valName, out curKind, out curVal);
+                                if (curSt == RegReadStatus.NotFound)
+                                {
+                                    skipped++;
+                                }
+                                else
+                                {
+                                    DeleteRegValue(hive, subKey, valName);
+                                    restored++;
+                                }
                             }
                             else if (kindStr == "DWord")
                             {
                                 int iv;
                                 if (int.TryParse(valData, NumberStyles.Integer, CultureInfo.InvariantCulture, out iv))
                                 {
-                                    SetRegInt(hive, subKey, valName, iv);
-                                    restored++;
+                                    string curKind, curVal;
+                                    RegReadStatus curSt = TryReadRegTyped(hive, subKey, valName, out curKind, out curVal);
+                                    if (curSt == RegReadStatus.Found &&
+                                        curKind == "DWord" &&
+                                        curVal == iv.ToString(CultureInfo.InvariantCulture))
+                                    {
+                                        skipped++;
+                                    }
+                                    else
+                                    {
+                                        SetRegInt(hive, subKey, valName, iv);
+                                        restored++;
+                                    }
                                 }
                                 else errors++;
                             }
@@ -1442,27 +1567,62 @@ namespace DerrtyOptimizer
                                 long lv;
                                 if (long.TryParse(valData, NumberStyles.Integer, CultureInfo.InvariantCulture, out lv))
                                 {
-                                    SetRegQWord(hive, subKey, valName, lv);
-                                    restored++;
+                                    string curKind, curVal;
+                                    RegReadStatus curSt = TryReadRegTyped(hive, subKey, valName, out curKind, out curVal);
+                                    if (curSt == RegReadStatus.Found &&
+                                        curKind == "QWord" &&
+                                        curVal == lv.ToString(CultureInfo.InvariantCulture))
+                                    {
+                                        skipped++;
+                                    }
+                                    else
+                                    {
+                                        SetRegQWord(hive, subKey, valName, lv);
+                                        restored++;
+                                    }
                                 }
                                 else errors++;
                             }
                             else if (kindStr == "StringB64" || kindStr == "ExpandStringB64")
                             {
                                 string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(valData));
-                                RegistryValueKind rk = (kindStr == "ExpandStringB64") ? RegistryValueKind.ExpandString : RegistryValueKind.String;
-                                SetRegStrKind(hive, subKey, valName, decoded, rk);
-                                restored++;
+                                string normB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(decoded));
+                                string curKind, curVal;
+                                RegReadStatus curSt = TryReadRegTyped(hive, subKey, valName, out curKind, out curVal);
+                                if (curSt == RegReadStatus.Found &&
+                                    curKind == kindStr &&
+                                    curVal == normB64)
+                                {
+                                    skipped++;
+                                }
+                                else
+                                {
+                                    RegistryValueKind rk = (kindStr == "ExpandStringB64") ? RegistryValueKind.ExpandString : RegistryValueKind.String;
+                                    SetRegStrKind(hive, subKey, valName, decoded, rk);
+                                    restored++;
+                                }
                             }
                             else if (kindStr == "BinaryB64")
                             {
                                 byte[] rawBytes = Convert.FromBase64String(valData);
-                                using (RegistryKey root = OpenBase(hive))
-                                using (RegistryKey k = root.CreateSubKey(subKey))
+                                string normB64 = Convert.ToBase64String(rawBytes);
+                                string curKind, curVal;
+                                RegReadStatus curSt = TryReadRegTyped(hive, subKey, valName, out curKind, out curVal);
+                                if (curSt == RegReadStatus.Found &&
+                                    curKind == "BinaryB64" &&
+                                    curVal == normB64)
                                 {
-                                    if (k != null) k.SetValue(valName, rawBytes, RegistryValueKind.Binary);
+                                    skipped++;
                                 }
-                                restored++;
+                                else
+                                {
+                                    using (RegistryKey root = OpenBase(hive))
+                                    using (RegistryKey k = root.CreateSubKey(subKey))
+                                    {
+                                        if (k != null) k.SetValue(valName, rawBytes, RegistryValueKind.Binary);
+                                    }
+                                    restored++;
+                                }
                             }
                             else
                             {
@@ -1480,7 +1640,7 @@ namespace DerrtyOptimizer
                                 bool hasAff = (parts.Length == 6);
                                 string origPolicy = hasAff ? parts[4] : null;
                                 string origMaskHex = hasAff ? parts[5] : null;
-                                RestoreMsiEntry(parts[1], parts[2], parts[3], hasAff, origPolicy, origMaskHex, ref restored, ref errors, ref msiMissing);
+                                RestoreMsiEntry(parts[1], parts[2], parts[3], hasAff, origPolicy, origMaskHex, ref restored, ref skipped, ref errors, ref msiMissing);
                             }
                         }
                         else
@@ -1550,12 +1710,14 @@ namespace DerrtyOptimizer
             string origPolicy,
             string origMaskHex,
             ref int restored,
+            ref int skipped,
             ref int errors,
             ref int msiMissing)
         {
             if (!RegKeyExists(RegistryHive.LocalMachine, MsiDevKey(id)))
             {
                 msiMissing++;
+                skipped++;
                 return;
             }
 
@@ -1566,7 +1728,11 @@ namespace DerrtyOptimizer
                     bool msiKeyExists;
                     int curMsi;
                     RegReadStatus msiSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiPropsKey(id), "MSISupported", out msiKeyExists, out curMsi);
-                    if (msiSt != RegReadStatus.NotFound)
+                    if (msiSt == RegReadStatus.NotFound)
+                    {
+                        skipped++;
+                    }
+                    else
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiPropsKey(id), true))
@@ -1575,6 +1741,10 @@ namespace DerrtyOptimizer
                             {
                                 k.DeleteValue("MSISupported", false);
                                 restored++;
+                            }
+                            else
+                            {
+                                skipped++;
                             }
                         }
                     }
@@ -1587,7 +1757,11 @@ namespace DerrtyOptimizer
                     RegReadStatus msiSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiPropsKey(id), "MSISupported", out msiKeyExists, out curMsi);
                     bool alreadyMatches = (msiSt == RegReadStatus.Found && curMsi == mv);
                     bool branchMissing = (msiSt == RegReadStatus.NotFound && !msiKeyExists);
-                    if (!alreadyMatches && !branchMissing)
+                    if (alreadyMatches || branchMissing)
+                    {
+                        skipped++;
+                    }
+                    else
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiPropsKey(id), true))
@@ -1596,6 +1770,10 @@ namespace DerrtyOptimizer
                             {
                                 k.SetValue("MSISupported", mv, RegistryValueKind.DWord);
                                 restored++;
+                            }
+                            else
+                            {
+                                skipped++;
                             }
                         }
                     }
@@ -1617,7 +1795,11 @@ namespace DerrtyOptimizer
                     bool prioKeyExists;
                     int curPrio;
                     RegReadStatus prioSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiAffinityKey(id), "DevicePriority", out prioKeyExists, out curPrio);
-                    if (prioSt != RegReadStatus.NotFound)
+                    if (prioSt == RegReadStatus.NotFound)
+                    {
+                        skipped++;
+                    }
+                    else
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
@@ -1626,6 +1808,10 @@ namespace DerrtyOptimizer
                             {
                                 k.DeleteValue("DevicePriority", false);
                                 restored++;
+                            }
+                            else
+                            {
+                                skipped++;
                             }
                         }
                     }
@@ -1638,16 +1824,17 @@ namespace DerrtyOptimizer
                         bool prioKeyExists;
                         int curPrio;
                         RegReadStatus prioSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiAffinityKey(id), "DevicePriority", out prioKeyExists, out curPrio);
-                        if (!(prioSt == RegReadStatus.Found && curPrio == pv))
+                        if (prioSt == RegReadStatus.Found && curPrio == pv)
                         {
-                            if (WriteMsiAffinityRestoreValue(id, prioKeyExists, "DevicePriority", pv, RegistryValueKind.DWord))
-                            {
-                                restored++;
-                            }
-                            else
-                            {
-                                errors++;
-                            }
+                            skipped++;
+                        }
+                        else if (WriteMsiAffinityRestoreValue(id, prioKeyExists, "DevicePriority", pv, RegistryValueKind.DWord))
+                        {
+                            restored++;
+                        }
+                        else
+                        {
+                            errors++;
                         }
                     }
                     else
@@ -1670,7 +1857,11 @@ namespace DerrtyOptimizer
                     bool polKeyExists;
                     int curPol;
                     RegReadStatus polSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiAffinityKey(id), "DevicePolicy", out polKeyExists, out curPol);
-                    if (polSt != RegReadStatus.NotFound)
+                    if (polSt == RegReadStatus.NotFound)
+                    {
+                        skipped++;
+                    }
+                    else
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
@@ -1679,6 +1870,10 @@ namespace DerrtyOptimizer
                             {
                                 k.DeleteValue("DevicePolicy", false);
                                 restored++;
+                            }
+                            else
+                            {
+                                skipped++;
                             }
                         }
                     }
@@ -1691,16 +1886,17 @@ namespace DerrtyOptimizer
                         bool polKeyExists;
                         int curPol;
                         RegReadStatus polSt = TryReadRegDWord(RegistryHive.LocalMachine, MsiAffinityKey(id), "DevicePolicy", out polKeyExists, out curPol);
-                        if (!(polSt == RegReadStatus.Found && curPol == pol))
+                        if (polSt == RegReadStatus.Found && curPol == pol)
                         {
-                            if (WriteMsiAffinityRestoreValue(id, polKeyExists, "DevicePolicy", pol, RegistryValueKind.DWord))
-                            {
-                                restored++;
-                            }
-                            else
-                            {
-                                errors++;
-                            }
+                            skipped++;
+                        }
+                        else if (WriteMsiAffinityRestoreValue(id, polKeyExists, "DevicePolicy", pol, RegistryValueKind.DWord))
+                        {
+                            restored++;
+                        }
+                        else
+                        {
+                            errors++;
                         }
                     }
                     else
@@ -1721,7 +1917,11 @@ namespace DerrtyOptimizer
                     bool maskKeyExists;
                     ulong curMask;
                     RegReadStatus maskSt = TryReadRegBinaryMask(RegistryHive.LocalMachine, MsiAffinityKey(id), "AssignmentSetOverride", out maskKeyExists, out curMask);
-                    if (maskSt != RegReadStatus.NotFound)
+                    if (maskSt == RegReadStatus.NotFound)
+                    {
+                        skipped++;
+                    }
+                    else
                     {
                         using (RegistryKey root = OpenBase(RegistryHive.LocalMachine))
                         using (RegistryKey k = root.OpenSubKey(MsiAffinityKey(id), true))
@@ -1730,6 +1930,10 @@ namespace DerrtyOptimizer
                             {
                                 k.DeleteValue("AssignmentSetOverride", false);
                                 restored++;
+                            }
+                            else
+                            {
+                                skipped++;
                             }
                         }
                     }
@@ -1742,16 +1946,17 @@ namespace DerrtyOptimizer
                         bool maskKeyExists;
                         ulong curMask;
                         RegReadStatus maskSt = TryReadRegBinaryMask(RegistryHive.LocalMachine, MsiAffinityKey(id), "AssignmentSetOverride", out maskKeyExists, out curMask);
-                        if (!(maskSt == RegReadStatus.Found && curMask == origMask))
+                        if (maskSt == RegReadStatus.Found && curMask == origMask)
                         {
-                            if (WriteMsiAffinityRestoreValue(id, maskKeyExists, "AssignmentSetOverride", BitConverter.GetBytes(origMask), RegistryValueKind.Binary))
-                            {
-                                restored++;
-                            }
-                            else
-                            {
-                                errors++;
-                            }
+                            skipped++;
+                        }
+                        else if (WriteMsiAffinityRestoreValue(id, maskKeyExists, "AssignmentSetOverride", BitConverter.GetBytes(origMask), RegistryValueKind.Binary))
+                        {
+                            restored++;
+                        }
+                        else
+                        {
+                            errors++;
                         }
                     }
                     else

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Management;
 using System.Net.NetworkInformation;
@@ -11,6 +12,25 @@ using Microsoft.Win32;
 
 namespace DerrtyOptimizer
 {
+    class SmartDiskInfo
+    {
+        public string DeviceId;
+        public string FriendlyName;
+        public string MediaType;
+        public string HealthStatus;
+        public bool HasHealth;
+        public bool HasTemp;
+        public int Temp;
+        public bool HasWear;
+        public int Wear;
+        public bool HasHours;
+        public long Hours;
+        public bool HasReadErr;
+        public long ReadErr;
+        public bool HasWriteErr;
+        public long WriteErr;
+    }
+
     partial class Program
     {
         static string GetWindowsShortLabel()
@@ -258,7 +278,8 @@ namespace DerrtyOptimizer
                 Regex.IsMatch(bcd, @"(?mi)^\s*tscsyncpolicy\s+(legacy|enhanced)\b"))
             {
                 UiCore.WriteEmptyLine();
-                UiCore.WriteLine("  [ВНИМАНИЕ] В загрузчике bcdedit найдены сторонние флаги таймеров (useplatformclock/disabledynamictick/useplatformtick/tscsyncpolicy)!", UiCore.SEM_ERR, true);
+                UiCore.WriteLine("  [ВНИМАНИЕ] В bcdedit найдены сторонние флаги таймеров:", UiCore.SEM_ERR, true);
+                UiCore.WriteLine("      useplatformclock / disabledynamictick / useplatformtick / tscsyncpolicy", UiCore.SEM_ERR, false);
             }
 
             try
@@ -273,7 +294,8 @@ namespace DerrtyOptimizer
                             if (mo["VirtualizationBasedSecurityStatus"] != null && Convert.ToInt32(mo["VirtualizationBasedSecurityStatus"]) == 2)
                             {
                                 UiCore.WriteEmptyLine();
-                                UiCore.WriteLine("  [ИНФО] Включена изоляция ядра (VBS/HVCI) — при желании отключается вручную в Безопасности Windows.", UiCore.SEM_WARN, false);
+                                UiCore.WriteLine("  [ИНФО] Включена изоляция ядра (VBS/HVCI).", UiCore.SEM_WARN, false);
+                                UiCore.WriteLine("         При необходимости отключается вручную в Безопасности Windows.", UiCore.SEM_WARN, false);
                             }
                         }
                     }
@@ -283,6 +305,106 @@ namespace DerrtyOptimizer
         }
 
         // ==================== [2] ДИСКИ И SMART SSD ====================
+        static bool IsSmartMetricMissing(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return true;
+            string t = raw.Trim();
+            if (t.Length == 0 || t == "-") return true;
+            if (t.Equals("N/A", StringComparison.OrdinalIgnoreCase)) return true;
+            if (t.Equals("Unknown", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        static bool TryParseSmartInt(string raw, out int val)
+        {
+            val = 0;
+            if (IsSmartMetricMissing(raw)) return false;
+            int parsed;
+            if (!int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) || parsed < 0)
+                return false;
+            val = parsed;
+            return true;
+        }
+
+        static bool TryParseSmartLong(string raw, out long val)
+        {
+            val = 0L;
+            if (IsSmartMetricMissing(raw)) return false;
+            long parsed;
+            if (!long.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) || parsed < 0L)
+                return false;
+            val = parsed;
+            return true;
+        }
+
+        static List<SmartDiskInfo> QuerySmartDisks()
+        {
+            List<SmartDiskInfo> list = new List<SmartDiskInfo>();
+            string psArgs = "-NoProfile -NonInteractive -Command \"" +
+                "Get-PhysicalDisk | Sort-Object " +
+                "{ [long]$n = 0; if ([long]::TryParse([string]$_.DeviceId, [ref]$n)) { 0 } else { 1 } }, " +
+                "{ [long]$n = 0; if ([long]::TryParse([string]$_.DeviceId, [ref]$n)) { $n } else { 0L } }, " +
+                "{ [string]$_.DeviceId } | ForEach-Object { " +
+                "$r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; " +
+                "$id = ([string]$_.DeviceId) -replace '[\\r\\n\\|]', ' '; " +
+                "$fn = ([string]$_.FriendlyName) -replace '[\\r\\n\\|]', ' '; " +
+                "$mt = ([string]$_.MediaType) -replace '[\\r\\n\\|]', ' '; " +
+                "$hs = ([string]$_.HealthStatus) -replace '[\\r\\n\\|]', ' '; " +
+                "$t = if ($r -ne $null -and $r.Temperature -ne $null) { [string]$r.Temperature } else { '' }; " +
+                "$w = if ($r -ne $null -and $r.Wear -ne $null) { [string]$r.Wear } else { '' }; " +
+                "$h = if ($r -ne $null -and $r.PowerOnHours -ne $null) { [string]$r.PowerOnHours } else { '' }; " +
+                "$re = if ($r -ne $null -and $r.ReadErrorsUncorrected -ne $null) { [string]$r.ReadErrorsUncorrected } else { '' }; " +
+                "$we = if ($r -ne $null -and $r.WriteErrorsUncorrected -ne $null) { [string]$r.WriteErrorsUncorrected } else { '' }; " +
+                "'SMART|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}' -f $id, $fn, $mt, $hs, $t, $w, $h, $re, $we " +
+                "}\"";
+
+            string raw = TrimLinesRight(RunCmd(ExePowerShell, psArgs));
+            if (string.IsNullOrEmpty(raw)) return list;
+
+            string[] lines = raw.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (!line.StartsWith("SMART|", StringComparison.Ordinal)) continue;
+                string[] parts = line.Split('|');
+                if (parts.Length < 10) continue;
+
+                SmartDiskInfo d = new SmartDiskInfo();
+                d.DeviceId = parts[1].Trim();
+                if (d.DeviceId.Length == 0) d.DeviceId = "-";
+                d.FriendlyName = parts[2].Trim();
+                if (d.FriendlyName.Length == 0) d.FriendlyName = "Неизвестный диск";
+                d.MediaType = IsSmartMetricMissing(parts[3]) ? "-" : parts[3].Trim();
+
+                string hs = parts[4].Trim();
+                d.HasHealth = !IsSmartMetricMissing(hs);
+                d.HealthStatus = d.HasHealth ? hs : "-";
+
+                int tVal;
+                d.HasTemp = TryParseSmartInt(parts[5], out tVal);
+                d.Temp = tVal;
+
+                int wVal;
+                d.HasWear = TryParseSmartInt(parts[6], out wVal);
+                d.Wear = wVal;
+
+                long hVal;
+                d.HasHours = TryParseSmartLong(parts[7], out hVal);
+                d.Hours = hVal;
+
+                long rVal;
+                d.HasReadErr = TryParseSmartLong(parts[8], out rVal);
+                d.ReadErr = rVal;
+
+                long wrVal;
+                d.HasWriteErr = TryParseSmartLong(parts[9], out wrVal);
+                d.WriteErr = wrVal;
+
+                list.Add(d);
+            }
+            return list;
+        }
+
         static void MenuDisksAndSmart()
         {
             UiCore.BeginScreen("ДИСКИ, СВОБОДНОЕ МЕСТО И SMART SSD");
@@ -315,23 +437,163 @@ namespace DerrtyOptimizer
 
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  Здоровье и датчики SMART:", UiCore.CurrentTheme.Accent, true);
-            UiCore.WriteLine("  ID  Модель                     Тип         Здоровье  Темп. Износ   Часы Ошибки R/W", UiCore.TEXT_SECONDARY, false);
-            string smartOut = TrimLinesRight(RunCmd(ExePowerShell, "-NoProfile -NonInteractive -Command \"Get-PhysicalDisk | Sort-Object DeviceId | ForEach-Object { $r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; $n = [string]$_.FriendlyName; if ($n.Length -gt 26) { $n = $n.Substring(0,23) + '...' }; '{0,-3} {1,-26} {2,-11} {3,-9} {4,5} {5,5} {6,7} {7}/{8}' -f $_.DeviceId, $n, $_.MediaType, $_.HealthStatus, $r.Temperature, $r.Wear, $r.PowerOnHours, $r.ReadErrorsUncorrected, $r.WriteErrorsUncorrected }\""));
-            int printedSmart = 0;
-            if (!string.IsNullOrEmpty(smartOut))
+            UiCore.WriteLine("  ID  Модель                 Тип         Здоровье  Темп. Износ   Часы Ошибки R/W", UiCore.TEXT_SECONDARY, false);
+
+            List<SmartDiskInfo> disks = QuerySmartDisks();
+            List<string> criticalIssues = new List<string>();
+            List<string> warningIssues = new List<string>();
+            bool anyPartialMetrics = false;
+
+            for (int i = 0; i < disks.Count; i++)
             {
-                string[] smartLines = smartOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
-                for (int i = 0; i < smartLines.Length; i++)
+                SmartDiskInfo d = disks[i];
+                if (!d.HasHealth || !d.HasTemp || !d.HasWear || !d.HasReadErr || !d.HasWriteErr)
                 {
-                    string sl = smartLines[i].TrimEnd();
-                    if (sl.Length == 0) continue;
-                    UiCore.WriteLine("  " + UiCore.TruncatePlain(sl, 80), UiCore.TEXT_PRIMARY, false);
-                    printedSmart++;
+                    anyPartialMetrics = true;
+                }
+
+                int healthSev = 0;
+                Rgb healthCol = UiCore.TEXT_SECONDARY;
+                if (d.HasHealth)
+                {
+                    if (d.HealthStatus.Equals("Healthy", StringComparison.OrdinalIgnoreCase))
+                    {
+                        healthSev = 0;
+                        healthCol = UiCore.SEM_OK;
+                    }
+                    else if (d.HealthStatus.Equals("Warning", StringComparison.OrdinalIgnoreCase))
+                    {
+                        healthSev = 1;
+                        healthCol = UiCore.SEM_WARN;
+                    }
+                    else
+                    {
+                        healthSev = 2;
+                        healthCol = UiCore.SEM_ERR;
+                    }
+                }
+
+                int tempSev = 0;
+                Rgb tempCol = UiCore.TEXT_SECONDARY;
+                string tempDisp = "-";
+                if (d.HasTemp)
+                {
+                    tempDisp = d.Temp.ToString(CultureInfo.InvariantCulture) + "C";
+                    if (d.Temp >= 65)
+                    {
+                        tempSev = 2;
+                        tempCol = UiCore.SEM_ERR;
+                    }
+                    else if (d.Temp >= 55)
+                    {
+                        tempSev = 1;
+                        tempCol = UiCore.SEM_WARN;
+                    }
+                    else
+                    {
+                        tempSev = 0;
+                        tempCol = UiCore.TEXT_PRIMARY;
+                    }
+                }
+
+                int wearSev = 0;
+                Rgb wearCol = UiCore.TEXT_SECONDARY;
+                string wearDisp = "-";
+                if (d.HasWear)
+                {
+                    wearDisp = d.Wear.ToString(CultureInfo.InvariantCulture) + "%";
+                    if (d.Wear >= 90)
+                    {
+                        wearSev = 2;
+                        wearCol = UiCore.SEM_ERR;
+                    }
+                    else if (d.Wear >= 70)
+                    {
+                        wearSev = 1;
+                        wearCol = UiCore.SEM_WARN;
+                    }
+                    else
+                    {
+                        wearSev = 0;
+                        wearCol = UiCore.TEXT_PRIMARY;
+                    }
+                }
+
+                string hoursDisp = d.HasHours ? d.Hours.ToString(CultureInfo.InvariantCulture) : "-";
+                Rgb hoursCol = d.HasHours ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
+
+                bool badRead = d.HasReadErr && d.ReadErr > 0L;
+                bool badWrite = d.HasWriteErr && d.WriteErr > 0L;
+                string rStr = d.HasReadErr ? d.ReadErr.ToString(CultureInfo.InvariantCulture) : "-";
+                string wStr = d.HasWriteErr ? d.WriteErr.ToString(CultureInfo.InvariantCulture) : "-";
+                string rwDisp = rStr + "/" + wStr;
+                int rwSev = (badRead || badWrite) ? 2 : 0;
+                Rgb rwCol = (rwSev == 2)
+                    ? UiCore.SEM_ERR
+                    : ((d.HasReadErr || d.HasWriteErr) ? UiCore.SEM_OK : UiCore.TEXT_SECONDARY);
+
+                int diskSev = healthSev;
+                if (tempSev > diskSev) diskSev = tempSev;
+                if (wearSev > diskSev) diskSev = wearSev;
+                if (rwSev > diskSev) diskSev = rwSev;
+
+                Rgb rowLeadCol = (diskSev == 2) ? UiCore.SEM_ERR : ((diskSev == 1) ? UiCore.SEM_WARN : UiCore.TEXT_PRIMARY);
+                Rgb rowTypeCol = (diskSev == 2) ? UiCore.SEM_ERR : ((diskSev == 1) ? UiCore.SEM_WARN : UiCore.TEXT_SECONDARY);
+
+                string idCell = PadFixed(UiCore.TruncatePlain(d.DeviceId, 3), 3);
+                string nameCell = PadFixed(UiCore.TruncatePlain(d.FriendlyName, 22), 22);
+                string typeCell = PadFixed(UiCore.TruncatePlain(d.MediaType, 11), 11);
+                string healthCell = PadFixed(UiCore.TruncatePlain(d.HealthStatus, 9), 9);
+                string tempCell = PadLeftFixed(UiCore.TruncatePlain(tempDisp, 5), 5);
+                string wearCell = PadLeftFixed(UiCore.TruncatePlain(wearDisp, 5), 5);
+                string hoursCell = PadLeftFixed(UiCore.TruncatePlain(hoursDisp, 6), 6);
+                string rwCell = UiCore.TruncatePlain(rwDisp, 10);
+
+                string row =
+                    "  " +
+                    (diskSev > 0 ? UiCore.Bold() : "") + UiCore.Fg(rowLeadCol) + idCell + " " + nameCell + UiCore.Normal() +
+                    " " + UiCore.Fg(rowTypeCol) + typeCell +
+                    " " + (healthSev > 0 ? UiCore.Bold() : "") + UiCore.Fg(healthCol) + healthCell + UiCore.Normal() +
+                    " " + (tempSev > 0 ? UiCore.Bold() : "") + UiCore.Fg(tempCol) + tempCell + UiCore.Normal() +
+                    " " + (wearSev > 0 ? UiCore.Bold() : "") + UiCore.Fg(wearCol) + wearCell + UiCore.Normal() +
+                    " " + UiCore.Fg(hoursCol) + hoursCell +
+                    " " + (rwSev == 2 ? UiCore.Bold() : "") + UiCore.Fg(rwCol) + rwCell + UiCore.Normal();
+
+                UiCore.WriteLine(row, rowLeadCol, false);
+
+                if (diskSev > 0)
+                {
+                    List<string> reasons = new List<string>();
+                    if (healthSev > 0) reasons.Add("статус " + d.HealthStatus);
+                    if (rwSev == 2) reasons.Add("ошибки R/W " + rwDisp);
+                    if (tempSev == 2) reasons.Add("перегрев " + d.Temp.ToString(CultureInfo.InvariantCulture) + " C");
+                    else if (tempSev == 1) reasons.Add("нагрев " + d.Temp.ToString(CultureInfo.InvariantCulture) + " C");
+                    if (wearSev == 2) reasons.Add("критический износ " + d.Wear.ToString(CultureInfo.InvariantCulture) + "%");
+                    else if (wearSev == 1) reasons.Add("повышенный износ " + d.Wear.ToString(CultureInfo.InvariantCulture) + "%");
+
+                    string diskTag = "#" + d.DeviceId + " " + UiCore.TruncatePlain(d.FriendlyName, 24) +
+                        " (" + string.Join(", ", reasons.ToArray()) + ")";
+                    if (diskSev == 2) criticalIssues.Add(diskTag);
+                    else warningIssues.Add(diskTag);
                 }
             }
-            if (printedSmart == 0)
+
+            if (disks.Count == 0)
             {
                 UiCore.WriteLine("  SMART-данные недоступны", UiCore.TEXT_SECONDARY, false);
+            }
+
+            if (criticalIssues.Count > 0)
+            {
+                SessionLog.Warn("SMART", "Критические предупреждения SMART: " + string.Join("; ", criticalIssues.ToArray()));
+            }
+            else if (warningIssues.Count > 0)
+            {
+                SessionLog.Warn("SMART", "Предупреждения SMART: " + string.Join("; ", warningIssues.ToArray()));
+            }
+            else
+            {
+                SessionLog.Info("SMART", "Проверка SMART: дисков=" + disks.Count + ", проблем не выявлено");
             }
 
             List<AdviceItem> tips = new List<AdviceItem>();
@@ -351,7 +613,31 @@ namespace DerrtyOptimizer
             {
                 tips.Add(MakeTip("TRIM ДЛЯ SSD", ConsoleColor.Red, "TRIM отключён! Включи его командой в cmd (от администратора): fsutil behavior set DisableDeleteNotify 0"));
             }
-            tips.Add(MakeTip("НА ЧТО СМОТРЕТЬ", Accent, "Норма для здорового диска: HealthStatus = Healthy, ошибки чтения/записи = 0, температура в простое ниже 50-55 C."));
+
+            if (disks.Count == 0)
+            {
+                tips.Add(MakeTip("SMART", ConsoleColor.Yellow, "Датчики SMART не вернули данных (виртуальный диск, RAID или контроллер не поддерживает StorageReliabilityCounter)."));
+            }
+            else if (criticalIssues.Count > 0)
+            {
+                tips.Add(MakeTip("SMART РИСК", ConsoleColor.Red, "Проблемные диски: " + string.Join("; ", criticalIssues.ToArray()) + ". Сделай резервную копию важных данных и проверь охлаждение/подключение."));
+                if (warningIssues.Count > 0)
+                {
+                    tips.Add(MakeTip("SMART ВНИМ.", ConsoleColor.Yellow, "Требуют внимания: " + string.Join("; ", warningIssues.ToArray()) + "."));
+                }
+            }
+            else if (warningIssues.Count > 0)
+            {
+                tips.Add(MakeTip("SMART ВНИМ.", ConsoleColor.Yellow, "Повышенные показатели: " + string.Join("; ", warningIssues.ToArray()) + ". Проверь обдув корпуса и следи за динамикой."));
+            }
+            else if (anyPartialMetrics)
+            {
+                tips.Add(MakeTip("SMART", ConsoleColor.Green, "Все проверенные диски (" + disks.Count + ") в норме: критического нагрева, износа и ошибок R/W не выявлено (прочерки «-» у части датчиков ошибкой не являются)."));
+            }
+            else
+            {
+                tips.Add(MakeTip("SMART", ConsoleColor.Green, "Все диски (" + disks.Count + ") в норме: статус Healthy, перегрева, повышенного износа и ошибок чтения/записи не выявлено."));
+            }
             DrawAdviceBox("СОВЕТ", tips);
 
             Pause();
@@ -360,6 +646,7 @@ namespace DerrtyOptimizer
         // ==================== [3] СИСТЕМА И ПОЛНЫЙ ОТЧЁТ (.TXT) ====================
         static void MenuSystemInfo()
         {
+            string navError = "";
             while (true)
             {
                 UiCore.BeginScreen("ИНФОРМАЦИЯ О СИСТЕМЕ И ЭКСПОРТ ОТЧЁТА");
@@ -487,6 +774,10 @@ namespace DerrtyOptimizer
                 UiCore.WriteEmptyLine();
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "  Сохранить полный отчёт ПК в .txt (на Рабочий стол)", UiCore.TEXT_PRIMARY, false);
                 UiCore.WriteLine("    [0]  Назад в меню", UiCore.TEXT_SECONDARY, false);
+                if (navError.Length > 0)
+                {
+                    UiCore.WriteLine("  " + navError, UiCore.SEM_ERR, false);
+                }
 
                 UiCore.WritePrompt("Выбор [0-1] | Esc \u2014 назад");
                 bool escaped;
@@ -494,13 +785,20 @@ namespace DerrtyOptimizer
                 if (escaped || rawCh == null) return;
                 string ch = rawCh.Trim();
 
+                if (ch == "0") return;
+                if (ch.Length == 0)
+                {
+                    navError = "";
+                    continue;
+                }
                 if (ch == "1")
                 {
+                    navError = "";
                     ExportFullReport();
                 }
                 else
                 {
-                    return;
+                    navError = "Неверный ввод. Введи 1 или 0 (Esc \u2014 назад).";
                 }
             }
         }
@@ -564,7 +862,7 @@ namespace DerrtyOptimizer
             catch (Exception ex) { sb.AppendLine("Ошибка WMI OS: " + ex.Message); }
             sb.AppendLine();
 
-            DrawProgressBar(2, totalSteps, "Сбор данных о CPU, плате, BIOS, ОЗУ и GPU...");
+            DrawProgressBar(2, totalSteps, "Сбор CPU, платы, BIOS, ОЗУ и GPU...");
             sb.AppendLine("=== [2] ЖЕЛЕЗО (CPU / ПЛАТА / BIOS / ОЗУ / GPU) ===");
             try
             {
@@ -674,7 +972,7 @@ namespace DerrtyOptimizer
             catch { }
             sb.AppendLine();
 
-            DrawProgressBar(3, totalSteps, "Сбор данных о дисках, SMART, TRIM и подкачке...");
+            DrawProgressBar(3, totalSteps, "Сбор дисков, SMART, TRIM и подкачки...");
             sb.AppendLine("=== [3] НАКОПИТЕЛИ, SMART, TRIM И ФАЙЛ ПОДКАЧКИ ===");
             foreach (DriveInfo d in DriveInfo.GetDrives())
             {
@@ -734,7 +1032,7 @@ namespace DerrtyOptimizer
             sb.AppendLine(RunCmd(ExeBcdEdit, "/enum {current}").Trim());
             sb.AppendLine();
 
-            DrawProgressBar(6, totalSteps, "Сбор параметров реестра (графика, память, мышь)...");
+            DrawProgressBar(6, totalSteps, "Сбор реестра (графика, память, мышь)...");
             sb.AppendLine("=== [6] ГРАФИКА, ПАМЯТЬ И МЫШЬ ===");
             sb.AppendLine(string.Format("HAGS={0} | MPO_OverlayTestMode={1} | GameMode={2} | Transparency={3}",
                 GetRegRaw(RegistryHive.LocalMachine, REG_HAGS, "HwSchMode"),
@@ -791,7 +1089,7 @@ namespace DerrtyOptimizer
             catch { }
             sb.AppendLine();
 
-            DrawProgressBar(9, totalSteps, "Сбор данных о сети, безопасности и службах...");
+            DrawProgressBar(9, totalSteps, "Сбор сети, безопасности и служб...");
             sb.AppendLine("=== [9] СЕТЬ, БЕЗОПАСНОСТЬ И СЛУЖБЫ ===");
             try
             {
@@ -831,6 +1129,7 @@ namespace DerrtyOptimizer
             {
                 File.WriteAllText(fullPath, sb.ToString(), new UTF8Encoding(true));
                 FileInfo fi = new FileInfo(fullPath);
+                SessionLog.Info("DIAG", string.Format("Экспортирован полный отчёт ПК: {0} ({1:F1} КБ)", fullPath, fi.Length / 1024.0));
 
                 UiCore.WriteEmptyLine();
                 UiCore.DrawResultBox("ОТЧЁТ УСПЕШНО СОХРАНЁН", new string[]
@@ -845,6 +1144,7 @@ namespace DerrtyOptimizer
             }
             catch (Exception ex)
             {
+                SessionLog.Error("DIAG", "Ошибка сохранения отчёта ПК", ex);
                 UiCore.WriteEmptyLine();
                 UiCore.WriteLine("  Ошибка сохранения файла: " + ex.Message, UiCore.SEM_ERR, true);
             }
@@ -923,17 +1223,23 @@ namespace DerrtyOptimizer
             UiCore.WriteEmptyLine();
             if (!UiCore.PromptConfirm("Запустить DISM + SFC сейчас?", false, false))
             {
-                Pause();
+                SessionLog.Info("DISM_SFC", "Проверка DISM + SFC отменена пользователем");
                 return;
             }
 
+            SessionLog.Info("DISM_SFC", "Запуск проверки целостности Windows (DISM + SFC)");
+
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  --- Этап 1/2: DISM /RestoreHealth ---", UiCore.CurrentTheme.Accent, true);
-            RunLive(ExeDism, "/Online /Cleanup-Image /RestoreHealth");
+            int dismCode = RunLive(ExeDism, "/Online /Cleanup-Image /RestoreHealth");
+            if (dismCode == 0) SessionLog.Info("DISM_SFC", "DISM /RestoreHealth завершён, код=0");
+            else SessionLog.Warn("DISM_SFC", "DISM /RestoreHealth завершён, код=" + dismCode);
 
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  --- Этап 2/2: SFC /scannow ---", UiCore.CurrentTheme.Accent, true);
-            RunLive(ExeSfc, "/scannow");
+            int sfcCode = RunLive(ExeSfc, "/scannow");
+            if (sfcCode == 0) SessionLog.Info("DISM_SFC", "SFC /scannow завершён, код=0");
+            else SessionLog.Warn("DISM_SFC", "SFC /scannow завершён, код=" + sfcCode);
 
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  Проверка целостности завершена.", UiCore.SEM_OK, true);

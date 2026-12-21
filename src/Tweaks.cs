@@ -140,6 +140,34 @@ namespace DerrtyOptimizer
         public bool FsoDisabled;
     }
 
+    enum OpOutcome
+    {
+        Ok,
+        Skipped,
+        Error
+    }
+
+    class TempFolderStats
+    {
+        public string Label;
+        public string Path;
+        public bool Available;
+        public string UnavailableReason;
+        public int CandidateFiles;
+        public long CandidateBytes;
+        public int DeletedFiles;
+        public long FreedBytes;
+        public int SkippedFresh;
+        public int SkippedReparse;
+        public int SkippedInUse;
+        public int AccessErrors;
+
+        public int TotalSkipped
+        {
+            get { return SkippedFresh + SkippedReparse + SkippedInUse; }
+        }
+    }
+
     partial class Program
     {
         // ==================== [1] ВЫБОР РЕЖИМА ОПТИМИЗАЦИИ ====================
@@ -147,6 +175,8 @@ namespace DerrtyOptimizer
         {
             string devTag = IsLaptop ? "LAPTOP" : "DESKTOP";
             UiTheme theme = UiCore.CurrentTheme;
+            string statusMsg = "";
+            Rgb statusCol = UiCore.SEM_ERR;
 
             while (true)
             {
@@ -157,7 +187,7 @@ namespace DerrtyOptimizer
                 UiCore.AppendPanelEmpty(sb, theme);
                 UiCore.AppendPanelRow(sb, theme,
                     "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " + UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) +
-                    "ВЫБЕРИТЕ ПРОФИЛЬ АУДИТА И ОПТИМИЗАЦИИ WINDOWS" + UiCore.Normal());
+                    "ВЫБЕРИ ПРОФИЛЬ АУДИТА И ОПТИМИЗАЦИИ WINDOWS" + UiCore.Normal());
                 UiCore.AppendPanelEmpty(sb, theme);
 
                 UiCore.AppendHalfCardPair(
@@ -166,7 +196,7 @@ namespace DerrtyOptimizer
                     "Базовая очистка ОС",
                     "Реклама, GameDVR, эффекты",
                     "2", "PRO GAMING", "РЕКОМ.", true,
-                    "100% проверенный стек",
+                    "Безопасный игровой профиль",
                     IsLaptop ? "Game Mode + меню Turbo Boost" : "AC питание, Game Mode, твики");
 
                 UiCore.AppendPanelEmpty(sb, theme);
@@ -176,15 +206,15 @@ namespace DerrtyOptimizer
                 List<AdviceItem> tips = new List<AdviceItem>();
                 if (!IsLaptop)
                 {
-                    tips.Add(MakeTip("ДЛЯ ИГР", Accent, "Выбирай [2] PRO GAMING — только 100% проверенные настройки Windows (питание AC, Game Mode, GameDVR, отключение рекламы и Fast Startup)."));
-                    tips.Add(MakeTip("ДЛЯ УЧЁБЫ / РАБОТЫ", ConsoleColor.Cyan, "Если почти не играешь — хватит [1] BASELINE. Уберёт рекламу Windows, фоновую запись, прозрачность и лишний мусор."));
+                    tips.Add(MakeTip("ДЛЯ ИГР", Accent, "Выбирай [2] PRO GAMING — базовые игровые параметры Windows (питание AC, Game Mode, GameDVR, отключение рекламы и Fast Startup)."));
+                    tips.Add(MakeTip("ДЛЯ УЧЁБЫ / РАБОТЫ", ConsoleColor.Cyan, "Если почти не играешь — хватит [1] BASELINE. Уберёт рекламу Windows, фоновую запись, прозрачность и системные подсказки."));
                     if (HasModernStandby)
                     {
                         tips.Add(MakeTip("MODERN STANDBY", ConsoleColor.Yellow, "На системе обнаружен Modern Standby (S0ix) — сон USB и PCIe ASPM автоматически защищены и меняться не будут."));
                     }
                     else
                     {
-                        tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "Без плацебо-правок, HAGS не форсируется, службы не вырезаются. Перед правками создаётся защищённый бэкап (откат в [10])."));
+                        tips.Add(MakeTip("БЕЗОПАСНОСТЬ", ConsoleColor.Green, "HAGS не форсируется, системные службы не отключаются. Перед правками создаётся защищённый бэкап (откат в [10])."));
                     }
                 }
                 else
@@ -195,53 +225,79 @@ namespace DerrtyOptimizer
                 }
                 DrawAdviceBox("ЧТО ВЫБРАТЬ", tips);
 
-                UiCore.WritePrompt("Выберите режим [0-2] | Esc \u2014 назад");
+                if (statusMsg.Length > 0)
+                {
+                    UiCore.WriteLine("  " + statusMsg, statusCol, false);
+                }
+
+                UiCore.WritePrompt("Выбор [0-2] | Esc \u2014 назад");
                 bool escaped;
                 string rawCh = ReadLineOrEsc(out escaped);
                 if (escaped || rawCh == null) return;
                 string ch = rawCh.Trim();
 
-                if (ch == "1")
-                {
-                    RunOptimizationProfile(false);
-                }
-                else if (ch == "2")
-                {
-                    RunOptimizationProfile(true);
-                }
-                else if (ch == "0" || ch == "")
+                if (ch == "0")
                 {
                     return;
                 }
+                if (ch.Length == 0)
+                {
+                    statusMsg = "";
+                    continue;
+                }
+                if (ch == "1")
+                {
+                    if (!RunOptimizationProfile(false))
+                    {
+                        statusMsg = "Отменено. Ничего не изменено.";
+                        statusCol = UiCore.TEXT_SECONDARY;
+                    }
+                    else
+                    {
+                        statusMsg = "";
+                    }
+                }
+                else if (ch == "2")
+                {
+                    if (!RunOptimizationProfile(true))
+                    {
+                        statusMsg = "Отменено. Ничего не изменено.";
+                        statusCol = UiCore.TEXT_SECONDARY;
+                    }
+                    else
+                    {
+                        statusMsg = "";
+                    }
+                }
                 else
                 {
-                    UiCore.WriteLine("  Введи 1, 2 или 0.", UiCore.SEM_ERR, false);
-                    Thread.Sleep(700);
+                    statusMsg = "Неверный ввод. Введи 1, 2 или 0 (Esc \u2014 назад).";
+                    statusCol = UiCore.SEM_ERR;
                 }
             }
         }
 
-        static void RunOptimizationProfile(bool isProGaming)
+        static bool RunOptimizationProfile(bool isProGaming)
         {
             string profileName = isProGaming ? "PRO GAMING" : "BASELINE";
             string devTag = IsLaptop ? "LAPTOP" : "DESKTOP";
 
             UiCore.BeginScreen("АУДИТ: " + profileName + "  //  " + devTag);
             UiCore.WriteLine("  Сканирую параметры системы...", UiCore.TEXT_SECONDARY, false);
-            UiCore.WriteEmptyLine();
 
             List<CheckItem> checks = isProGaming ? RunProGamingChecks() : RunBaselineChecks();
             int score = PrintAuditResults(checks);
+            SessionLog.Info("OPT", string.Format("Аудит {0} ({1}): {2}/{3}", profileName, devTag, score, checks.Count));
 
             if (isProGaming) CheckExtraWarnings();
 
             if (score == checks.Count)
             {
                 List<AdviceItem> doneTips = new List<AdviceItem>();
-                doneTips.Add(MakeTip("СТАТУС", ConsoleColor.Green, "В режиме " + profileName + " все проверенные параметры уже в идеале — менять ничего не нужно."));
+                doneTips.Add(MakeTip("СТАТУС", ConsoleColor.Green, "В режиме " + profileName + " все проверенные параметры уже настроены — менять ничего не нужно."));
                 if (isProGaming && IsLaptop)
                 {
-                    doneTips.Add(MakeTip("НАГРЕВ", Accent, "Если ноутбук греется до 90-95 C в играх, зайди в пункт [9] и попробуй снизить режим Turbo Boost."));
+                    doneTips.Add(MakeTip("НАГРЕВ", Accent, "Для контроля температуры ЦП под нагрузкой режим Turbo Boost настраивается в пункте [9]."));
                 }
                 DrawAdviceBox("СОВЕТ", doneTips);
 
@@ -251,7 +307,7 @@ namespace DerrtyOptimizer
                 }
 
                 Pause();
-                return;
+                return true;
             }
 
             UiCore.WriteEmptyLine();
@@ -260,7 +316,7 @@ namespace DerrtyOptimizer
             {
                 if (!checks[i].Passed && checks[i].ApplyFix != null)
                 {
-                    UiCore.WriteLine("    \u2022 " + checks[i].FixDescription, UiCore.TEXT_PRIMARY, false);
+                    UiCore.WriteLine("    \u2022 " + UiCore.TruncatePlain(checks[i].FixDescription, 74), UiCore.TEXT_PRIMARY, false);
                 }
             }
 
@@ -272,34 +328,38 @@ namespace DerrtyOptimizer
             }
             if (isProGaming && DetectedLaptop && ForceDesktopOverride)
             {
-                applyTips.Add(MakeTip("ВНИМАНИЕ", ConsoleColor.Yellow, "Обнаружен ноутбук, но вы подтвердили режим DESKTOP \u2014 настройки ПК применяются по вашему выбору."));
+                applyTips.Add(MakeTip("ВНИМАНИЕ", ConsoleColor.Yellow, "Обнаружен ноутбук, но выбран режим DESKTOP \u2014 настройки ПК применяются по твоему выбору."));
             }
             DrawAdviceBox("СОВЕТ", applyTips);
 
-            UiCore.WriteEmptyLine();
             if (!UiCore.PromptConfirm("Применить режим " + profileName + "?", false, false))
             {
-                UiCore.WriteLine("  Отменено. Ничего не изменено.", UiCore.TEXT_SECONDARY, false);
-                Pause();
-                return;
+                SessionLog.Info("OPT", "Применение профиля " + profileName + " отменено пользователем");
+                return false;
             }
 
             string bErr;
             if (!EnsureBackupWithAclPrompt(out bErr))
             {
+                SessionLog.Error("OPT", "Остановка " + profileName + ": ошибка бэкапа (" + bErr + ")");
                 UiCore.WriteEmptyLine();
-                UiCore.WriteLine("  Остановка: не удалось создать или проверить защищённый бэкап (" + bErr + ").", UiCore.SEM_ERR, true);
+                UiCore.WriteLine("  " + UiCore.TruncatePlain("Остановка: не удалось создать или проверить бэкап (" + bErr + ").", 78), UiCore.SEM_ERR, true);
                 Pause();
-                return;
+                return true;
             }
             UiCore.WriteEmptyLine();
-            UiCore.WriteLine("  Резервная копия проверена: " + BackupPath, UiCore.TEXT_SECONDARY, false);
+            UiCore.WriteLine(UiCore.TruncatePlain("  Резервная копия проверена: " + BackupPath, 80), UiCore.TEXT_SECONDARY, false);
 
             checks = isProGaming ? RunProGamingChecks() : RunBaselineChecks();
 
+            int appliedOk = 0;
+            int skippedCount = 0;
+            int errorCount = 0;
+            List<string> failedSteps = new List<string>();
             bool needsReboot = false;
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  Применяю настройки...", UiCore.TEXT_PRIMARY, false);
+            SessionLog.Info("OPT", "Применение профиля " + profileName + " (" + devTag + ")");
             bool prevCritical = CriticalWorkRunning;
             CriticalWorkRunning = true;
             try
@@ -312,12 +372,22 @@ namespace DerrtyOptimizer
                         {
                             checks[i].ApplyFix();
                             if (checks[i].NeedsReboot) needsReboot = true;
-                            UiCore.WriteLine("    [OK] " + checks[i].Name, UiCore.SEM_OK, false);
+                            appliedOk++;
+                            SessionLog.Info("OPT", "[OK] " + checks[i].Name);
+                            UiCore.WriteLine("    [OK] " + UiCore.TruncatePlain(checks[i].Name, 71), UiCore.SEM_OK, false);
                         }
                         catch (Exception ex)
                         {
-                            UiCore.WriteLine("    [ERR] " + checks[i].Name + ": " + ex.Message, UiCore.SEM_ERR, false);
+                            errorCount++;
+                            string errMsg = (ex.Message ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+                            failedSteps.Add(checks[i].Name + ": " + errMsg);
+                            SessionLog.Error("OPT", "[ERR] " + checks[i].Name, ex);
+                            UiCore.WriteLine("    [ERR] " + UiCore.TruncatePlain(checks[i].Name + ": " + errMsg, 70), UiCore.SEM_ERR, false);
                         }
+                    }
+                    else
+                    {
+                        skippedCount++;
                     }
                 }
 
@@ -332,24 +402,42 @@ namespace DerrtyOptimizer
                 CriticalWorkRunning = prevCritical;
             }
 
-            if (!isProGaming)
-            {
-                OfferQuickTempClean();
-            }
-
             UiCore.WriteEmptyLine();
             UiCore.WriteLine("  Повторная проверка системы...", UiCore.TEXT_SECONDARY, false);
-            Thread.Sleep(500);
-            UiCore.BeginScreen("ИТОГ РЕЖИМА " + profileName + "  //  " + devTag);
-
             List<CheckItem> afterChecks = isProGaming ? RunProGamingChecks() : RunBaselineChecks();
-            int newScore = PrintAuditResults(afterChecks);
+            int newScore = 0;
+            for (int i = 0; i < afterChecks.Count; i++)
+            {
+                if (afterChecks[i].Passed) newScore++;
+            }
+
+            Rgb resBorderCol = (errorCount == 0) ? UiCore.SEM_OK : ((appliedOk > 0) ? UiCore.SEM_WARN : UiCore.SEM_ERR);
+            string resMsg = (errorCount == 0)
+                ? (isProGaming ? "Игровой профиль применён." : "Базовый профиль применён.")
+                : string.Format("Применение завершено с ошибками ({0}).", errorCount);
 
             UiCore.DrawResultBox("ИТОГ ОПТИМИЗАЦИИ", new string[]
             {
                 UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + string.Format("РЕЗУЛЬТАТ ({0}):  {1} / {2}", profileName, newScore, afterChecks.Count) + UiCore.Normal(),
-                UiCore.Fg(UiCore.SEM_OK) + (isProGaming ? "Система настроена под игры — приятной игры!" : "Базовая оптимизация завершена!")
-            }, UiCore.SEM_OK);
+                UiCore.Fg(resBorderCol) + resMsg
+            }, resBorderCol);
+
+            UiCore.WriteEmptyLine();
+            UiCore.WriteOperationSummary("Итог профиля", appliedOk, skippedCount, errorCount);
+            if (failedSteps.Count > 0)
+            {
+                UiCore.WriteLine("  Неудавшиеся шаги:", UiCore.SEM_ERR, true);
+                for (int i = 0; i < failedSteps.Count; i++)
+                {
+                    UiCore.WriteLine("    \u2022 " + UiCore.TruncatePlain(failedSteps[i], 74), UiCore.SEM_ERR, false);
+                }
+            }
+
+            string optLogSummary = string.Format(
+                "Итог {0} ({1}): балл {2}/{3}, успешно={4}, пропущено={5}, ошибок={6}, reboot={7}",
+                profileName, devTag, newScore, afterChecks.Count, appliedOk, skippedCount, errorCount, needsReboot ? "Да" : "Нет");
+            if (errorCount > 0) SessionLog.Warn("OPT", optLogSummary);
+            else SessionLog.Info("OPT", optLogSummary);
 
             List<AdviceItem> postTips = new List<AdviceItem>();
             if (needsReboot)
@@ -358,31 +446,71 @@ namespace DerrtyOptimizer
             }
             if (isProGaming && IsLaptop)
             {
-                postTips.Add(MakeTip("НАГРЕВ", Accent, "Если процессор греется выше 90 C в играх, зайди в пункт [9] для управления Turbo Boost."));
+                postTips.Add(MakeTip("НАГРЕВ", Accent, "Режим Turbo Boost при необходимости регулируется в пункте [9]."));
             }
             if (postTips.Count > 0)
             {
                 DrawAdviceBox("ЧТО СДЕЛАТЬ ДАЛЬШЕ", postTips);
             }
 
+            if (!isProGaming)
+            {
+                OfferQuickTempClean();
+            }
+
             Pause();
+            return true;
         }
 
         static void OfferQuickTempClean()
         {
-            UiCore.WriteEmptyLine();
-            if (UiCore.PromptConfirm("Заодно очистить старые временные файлы (>24 ч. в Temp)?", false, false))
+            DateTime cutoff = DateTime.UtcNow.AddHours(-24);
+            string userTemp = GetUserTempDirCandidate();
+            TempFolderStats userScan = ScanOrCleanTempFolder(userTemp, "%LOCALAPPDATA%\\Temp", cutoff, true);
+            TempFolderStats winScan = ScanOrCleanTempFolder(WindowsTempDir, "%WINDIR%\\Temp", cutoff, true);
+
+            int candFiles = userScan.CandidateFiles + winScan.CandidateFiles;
+            long candBytes = userScan.CandidateBytes + winScan.CandidateBytes;
+            int scanSkipped = userScan.TotalSkipped + winScan.TotalSkipped;
+            int scanErrors = userScan.AccessErrors + winScan.AccessErrors;
+
+            SessionLog.Info("TEMP", string.Format(
+                "Быстрая проверка Temp (dry-run): к удалению={0} ф. ({1}), пропущено={2}, ошибок={3}",
+                candFiles, FormatBytesSize(candBytes), scanSkipped, scanErrors));
+
+            if (candFiles == 0)
             {
-                long freedBytes = 0;
-                int deletedFiles = 0;
-                DateTime cutoff = DateTime.UtcNow.AddHours(-24);
-                string userTemp = GetSafeUserTempDir();
-                if (!string.IsNullOrEmpty(userTemp))
-                {
-                    CleanFolderSafe(userTemp, cutoff, ref freedBytes, ref deletedFiles);
-                }
-                CleanFolderSafe(WindowsTempDir, cutoff, ref freedBytes, ref deletedFiles);
-                UiCore.WriteLine(string.Format("  Очищено файлов: {0}, освобождено: {1:F1} МБ.", deletedFiles, freedBytes / 1048576.0), UiCore.SEM_OK, false);
+                return;
+            }
+
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine(UiCore.TruncatePlain(
+                string.Format("  Найдено старых временных файлов (>24 ч.): {0} ф., {1} (пропущено: {2}).",
+                    candFiles, FormatBytesSize(candBytes), scanSkipped), 80), UiCore.TEXT_SECONDARY, false);
+
+            if (UiCore.PromptConfirm(string.Format("Очистить {0} ф. ({1}) в Temp?", candFiles, FormatBytesSize(candBytes)), false, false))
+            {
+                TempFolderStats userClean = ScanOrCleanTempFolder(userTemp, "%LOCALAPPDATA%\\Temp", cutoff, false);
+                TempFolderStats winClean = ScanOrCleanTempFolder(WindowsTempDir, "%WINDIR%\\Temp", cutoff, false);
+
+                int deletedFiles = userClean.DeletedFiles + winClean.DeletedFiles;
+                long freedBytes = userClean.FreedBytes + winClean.FreedBytes;
+                int skippedTotal = userClean.TotalSkipped + winClean.TotalSkipped;
+                int accessErrors = userClean.AccessErrors + winClean.AccessErrors;
+
+                UiCore.WriteLine(string.Format("  Очищено файлов: {0}, освобождено: {1}.", deletedFiles, FormatBytesSize(freedBytes)),
+                    (accessErrors == 0) ? UiCore.SEM_OK : UiCore.SEM_WARN, false);
+                UiCore.WriteOperationSummary("Итог очистки", deletedFiles, skippedTotal, accessErrors);
+
+                string qLog = string.Format(
+                    "Быстрая очистка Temp завершена: удалено={0}, освобождено={1}, пропущено={2}, ошибок={3}",
+                    deletedFiles, FormatBytesSize(freedBytes), skippedTotal, accessErrors);
+                if (accessErrors > 0) SessionLog.Warn("TEMP", qLog);
+                else SessionLog.Info("TEMP", qLog);
+            }
+            else
+            {
+                SessionLog.Info("TEMP", "Быстрая очистка Temp отклонена пользователем");
             }
         }
 
@@ -439,7 +567,7 @@ namespace DerrtyOptimizer
                 Name = "Рекомендации и реклама в Windows",
                 Passed = cdmClean,
                 CurrentState = (cdmClean ? "Отключены" : "Включены"),
-                FixDescription = "Убрать рекламные предложения и всплывающие советы в меню Пуск и Параметрах",
+                FixDescription = "Убрать рекламные предложения и советы в меню Пуск и Параметрах",
                 ApplyFix = delegate { DisableCdmSuggestions(); }
             });
 
@@ -450,7 +578,7 @@ namespace DerrtyOptimizer
                 Name = "Рекламный ID и персонализация",
                 Passed = (adId == 0 && tailored == 0),
                 CurrentState = (adId == 0 && tailored == 0 ? "Отключены" : "Активны"),
-                FixDescription = "Отключить рекламный идентификатор и персонализацию на основе диагностики",
+                FixDescription = "Отключить рекламный ID и персонализацию на основе диагностики",
                 ApplyFix = delegate
                 {
                     SetRegInt(RegistryHive.CurrentUser, REG_ADINFO, "Enabled", 0);
@@ -478,7 +606,7 @@ namespace DerrtyOptimizer
                     Name = "Сон USB-портов (ПК от сети)",
                     Passed = (!usbOk || usbVal == 0),
                     CurrentState = (!usbOk ? "Недоступно (пропуск)" : (usbVal == 0 ? "Отключён" : "Включён")),
-                    FixDescription = "Отключить временное отключение USB-портов (убирает задержку пробуждения периферии)",
+                    FixDescription = "Отключить сон USB-портов (убирает задержку пробуждения периферии)",
                     ApplyFix = usbOk ? (Action)delegate { WritePowerAcOrThrow(scheme, GUID_SUB_USB, GUID_SET_USB, 0); } : null
                 });
 
@@ -572,7 +700,7 @@ namespace DerrtyOptimizer
                     Name = "Меню режима буста ЦП (ноутбук)",
                     Passed = unhidden,
                     CurrentState = (unhidden ? "Открыто" : "Скрыто Windows"),
-                    FixDescription = "Официально открыть скрытую настройку Turbo Boost (Win32 API, управление в [9])",
+                    FixDescription = "Раскрыть скрытую настройку Turbo Boost (Win32 API, управление в [9])",
                     ApplyFix = delegate { UnhideBoostSettingOrThrow(); }
                 });
             }
@@ -622,48 +750,161 @@ namespace DerrtyOptimizer
         }
 
         // ==================== [5] ОЧИСТКА TEMP ====================
+        static string FormatBytesSize(long bytes)
+        {
+            if (bytes <= 0L) return "0.0 МБ";
+            if (bytes >= 1073741824L)
+            {
+                return string.Format("{0:F2} ГБ", bytes / 1073741824.0);
+            }
+            if (bytes >= 1048576L)
+            {
+                return string.Format("{0:F1} МБ", bytes / 1048576.0);
+            }
+            if (bytes >= 1024L)
+            {
+                return string.Format("{0:F1} КБ", bytes / 1024.0);
+            }
+            return string.Format("{0} Б", bytes);
+        }
+
+        static string FormatTempScanRow(TempFolderStats s)
+        {
+            string lbl = PadFixed(s.Label, 19);
+            if (!s.Available)
+            {
+                string reason = (s.UnavailableReason ?? "").Trim();
+                if (reason.Length == 0 || reason.Equals("недоступна", StringComparison.OrdinalIgnoreCase))
+                {
+                    return UiCore.TruncatePlain("    " + lbl + " " + UiCore.CH_ARROW + " недоступна", 80);
+                }
+                return UiCore.TruncatePlain("    " + lbl + " " + UiCore.CH_ARROW + " недоступна (" + reason + ")", 80);
+            }
+            string errPart = (s.AccessErrors > 0) ? string.Format(", недост.: {0}", s.AccessErrors) : "";
+            string line = string.Format("    {0} {1} {2} ф. ({3}) | проп.: {4}{5}",
+                lbl, UiCore.CH_ARROW, s.CandidateFiles, FormatBytesSize(s.CandidateBytes), s.TotalSkipped, errPart);
+            return UiCore.TruncatePlain(line, 80);
+        }
+
         static void MenuTempCleaner()
         {
             UiCore.BeginScreen("БЕЗОПАСНАЯ ОЧИСТКА ВРЕМЕННЫХ ФАЙЛОВ");
-            string userTemp = GetSafeUserTempDir();
-            UiCore.WriteLine("  Папки: " + (string.IsNullOrEmpty(userTemp) ? "(недоступна)" : userTemp), UiCore.TEXT_PRIMARY, false);
-            UiCore.WriteLine("         " + WindowsTempDir, UiCore.TEXT_PRIMARY, false);
+            string userTemp = GetUserTempDirCandidate();
+            string userTempDisp = string.IsNullOrEmpty(userTemp) ? "(недоступна)" : UiCore.TruncatePlain(userTemp, 71);
+            UiCore.WriteLine("  Папки: " + userTempDisp, UiCore.TEXT_PRIMARY, false);
+            UiCore.WriteLine("         " + UiCore.TruncatePlain(WindowsTempDir, 71), UiCore.TEXT_PRIMARY, false);
             UiCore.WriteLine("  Фильтр: только файлы старше 24 ч. (создание и изменение), без Junction.", UiCore.TEXT_SECONDARY, false);
 
+            UiCore.WriteEmptyLine();
+            UiCore.WriteLine("  Предпросмотр очистки (dry-run, без удаления):", UiCore.CurrentTheme.Accent, true);
+
+            DateTime cutoff = DateTime.UtcNow.AddHours(-24);
+            TempFolderStats userScan = ScanOrCleanTempFolder(userTemp, "%LOCALAPPDATA%\\Temp", cutoff, true);
+            TempFolderStats winScan = ScanOrCleanTempFolder(WindowsTempDir, "%WINDIR%\\Temp", cutoff, true);
+
+            int totalCandFiles = userScan.CandidateFiles + winScan.CandidateFiles;
+            long totalCandBytes = userScan.CandidateBytes + winScan.CandidateBytes;
+            int totalScanFresh = userScan.SkippedFresh + winScan.SkippedFresh;
+            int totalScanReparse = userScan.SkippedReparse + winScan.SkippedReparse;
+            int totalScanInUse = userScan.SkippedInUse + winScan.SkippedInUse;
+            int totalScanSkipped = userScan.TotalSkipped + winScan.TotalSkipped;
+            int totalScanErrors = userScan.AccessErrors + winScan.AccessErrors;
+
+            UiCore.WriteLine(FormatTempScanRow(userScan), userScan.Available ? UiCore.TEXT_PRIMARY : UiCore.SEM_WARN, false);
+            UiCore.WriteLine(FormatTempScanRow(winScan), winScan.Available ? UiCore.TEXT_PRIMARY : UiCore.SEM_WARN, false);
+
+            string totalErrPart = (totalScanErrors > 0) ? string.Format(", недост.: {0}", totalScanErrors) : "";
+            string totalLine = UiCore.TruncatePlain(string.Format("    {0} {1} {2} ф. ({3}) | проп.: {4}{5}",
+                PadFixed("ИТОГО", 19), UiCore.CH_ARROW, totalCandFiles, FormatBytesSize(totalCandBytes), totalScanSkipped, totalErrPart), 80);
+            UiCore.WriteLine(totalLine, (totalCandFiles > 0) ? UiCore.CurrentTheme.Accent : UiCore.SEM_OK, true);
+
+            if (totalScanSkipped > 0 || totalScanErrors > 0)
+            {
+                string detailLine = UiCore.TruncatePlain(string.Format(
+                    "    Пропущено: свежих <=24 ч.: {0}, ссылок: {1}{2}; недоступно: {3}",
+                    totalScanFresh,
+                    totalScanReparse,
+                    (totalScanInUse > 0 ? (", занято: " + totalScanInUse) : ""),
+                    totalScanErrors), 80);
+                UiCore.WriteLine(detailLine, UiCore.TEXT_SECONDARY, false);
+            }
+
+            SessionLog.Info("TEMP", string.Format(
+                "Dry-run Temp: к удалению={0} ф. ({1}), свежие={2}, ссылки={3}, занято={4}, недоступно={5}",
+                totalCandFiles, FormatBytesSize(totalCandBytes), totalScanFresh, totalScanReparse, totalScanInUse, totalScanErrors));
+
+            if (totalCandFiles == 0)
+            {
+                UiCore.WriteEmptyLine();
+                UiCore.WriteLine("  Удалять нечего (свежие файлы <=24 ч. не трогаем).", UiCore.SEM_OK, true);
+                Pause();
+                return;
+            }
+
             List<AdviceItem> tips = new List<AdviceItem>();
-            tips.Add(MakeTip("ЧТО УДАЛИТСЯ", ConsoleColor.Green, "Только старый временный мусор Windows. Игры, кэш шейдеров, свежие установщики и личные файлы не пострадают."));
+            tips.Add(MakeTip("ЧТО УДАЛИТСЯ", ConsoleColor.Green, "Только старые временные файлы Windows. Игры, кэш шейдеров, свежие установщики и личные файлы не затрагиваются."));
             tips.Add(MakeTip("КОГДА ЧИСТИТЬ", Accent, "Запускай раз в 2-4 недели. Перед подтверждением лучше закрыть браузер и игры, чтобы очистилось больше файлов."));
             DrawAdviceBox("СОВЕТ", tips);
 
             UiCore.WriteEmptyLine();
             if (!UiCore.PromptConfirm("Начать очистку?", false, false))
             {
-                Pause();
+                SessionLog.Info("TEMP", "Очистка Temp отменена пользователем");
                 return;
             }
 
-            long freedBytes = 0;
-            int deletedFiles = 0;
-            DateTime cutoff = DateTime.UtcNow.AddHours(-24);
+            TempFolderStats userClean = ScanOrCleanTempFolder(userTemp, "%LOCALAPPDATA%\\Temp", cutoff, false);
+            TempFolderStats winClean = ScanOrCleanTempFolder(WindowsTempDir, "%WINDIR%\\Temp", cutoff, false);
 
-            if (!string.IsNullOrEmpty(userTemp))
-            {
-                CleanFolderSafe(userTemp, cutoff, ref freedBytes, ref deletedFiles);
-            }
-            CleanFolderSafe(WindowsTempDir, cutoff, ref freedBytes, ref deletedFiles);
+            int deletedFiles = userClean.DeletedFiles + winClean.DeletedFiles;
+            long freedBytes = userClean.FreedBytes + winClean.FreedBytes;
+            int skippedFresh = userClean.SkippedFresh + winClean.SkippedFresh;
+            int skippedReparse = userClean.SkippedReparse + winClean.SkippedReparse;
+            int skippedInUse = userClean.SkippedInUse + winClean.SkippedInUse;
+            int skippedTotal = userClean.TotalSkipped + winClean.TotalSkipped;
+            int accessErrors = userClean.AccessErrors + winClean.AccessErrors;
 
             UiCore.WriteEmptyLine();
-            UiCore.WriteLine(string.Format("  Готово! Удалено файлов: {0}, освобождено: {1:F1} МБ.", deletedFiles, freedBytes / 1048576.0), UiCore.SEM_OK, true);
+            UiCore.WriteLine(
+                string.Format("  Очистка завершена. Удалено файлов: {0}, освобождено: {1}.", deletedFiles, FormatBytesSize(freedBytes)),
+                (accessErrors == 0) ? UiCore.SEM_OK : UiCore.SEM_WARN,
+                true);
+            UiCore.WriteOperationSummary("Итог очистки", deletedFiles, skippedTotal, accessErrors);
+
+            if (skippedTotal > 0 || accessErrors > 0)
+            {
+                string cleanDetail = UiCore.TruncatePlain(string.Format(
+                    "  Детали: свежих <=24 ч.: {0}, занято: {1}, ссылок: {2}, ошибок доступа: {3}.",
+                    skippedFresh, skippedInUse, skippedReparse, accessErrors), 80);
+                UiCore.WriteLine(cleanDetail, UiCore.TEXT_SECONDARY, false);
+            }
+
+            string cleanLog = string.Format(
+                "Очистка Temp завершена: удалено={0}, освобождено={1}, пропущено={2} (свежие={3}, занято={4}, ссылки={5}), ошибок доступа={6}",
+                deletedFiles, FormatBytesSize(freedBytes), skippedTotal, skippedFresh, skippedInUse, skippedReparse, accessErrors);
+            if (accessErrors > 0) SessionLog.Warn("TEMP", cleanLog);
+            else SessionLog.Info("TEMP", cleanLog);
+
             Pause();
+        }
+
+        static string GetUserTempDirCandidate()
+        {
+            try
+            {
+                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(localApp)) return null;
+                return Path.Combine(localApp, "Temp");
+            }
+            catch { return null; }
         }
 
         static string GetSafeUserTempDir()
         {
             try
             {
-                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (string.IsNullOrEmpty(localApp)) return null;
-                string tempDir = Path.Combine(localApp, "Temp");
+                string tempDir = GetUserTempDirCandidate();
+                if (string.IsNullOrEmpty(tempDir)) return null;
                 if (!Directory.Exists(tempDir)) return null;
                 if (HasReparsePointInPath(tempDir)) return null;
                 return tempDir;
@@ -671,7 +912,7 @@ namespace DerrtyOptimizer
             catch { return null; }
         }
 
-        static bool HasReparsePointInPath(string fullPath)
+        internal static bool HasReparsePointInPath(string fullPath)
         {
             try
             {
@@ -691,9 +932,19 @@ namespace DerrtyOptimizer
             catch { return true; }
         }
 
-        static void CleanFolderSafe(string rootPath, DateTime cutoffUtc, ref long freed, ref int count)
+        static TempFolderStats ScanOrCleanTempFolder(string rootPath, string label, DateTime cutoffUtc, bool dryRun)
         {
-            if (string.IsNullOrEmpty(rootPath) || !Path.IsPathRooted(rootPath)) return;
+            TempFolderStats stats = new TempFolderStats();
+            stats.Label = label ?? "";
+            stats.Path = rootPath ?? "";
+            stats.Available = false;
+            stats.UnavailableReason = "недоступна";
+
+            if (string.IsNullOrEmpty(rootPath) || !Path.IsPathRooted(rootPath))
+            {
+                return stats;
+            }
+
             string fullRoot;
             try
             {
@@ -701,16 +952,31 @@ namespace DerrtyOptimizer
             }
             catch
             {
-                return;
+                stats.UnavailableReason = "некорректный путь";
+                return stats;
             }
+
             string driveRoot = Path.GetPathRoot(fullRoot);
             if (string.IsNullOrEmpty(driveRoot) ||
                 fullRoot.TrimEnd('\\').Equals(driveRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
             {
-                return;
+                stats.UnavailableReason = "запрещённый корень";
+                return stats;
             }
-            if (!Directory.Exists(fullRoot)) return;
-            if (HasReparsePointInPath(fullRoot)) return;
+            if (!Directory.Exists(fullRoot))
+            {
+                stats.UnavailableReason = "не найдена";
+                return stats;
+            }
+            if (HasReparsePointInPath(fullRoot))
+            {
+                stats.UnavailableReason = "ReparsePoint";
+                stats.SkippedReparse++;
+                return stats;
+            }
+
+            stats.Available = true;
+            stats.UnavailableReason = "";
 
             const int MAX_DEPTH = 64;
             Stack<DirEntry> stack = new Stack<DirEntry>();
@@ -726,35 +992,200 @@ namespace DerrtyOptimizer
                     try
                     {
                         if ((File.GetAttributes(curPath) & FileAttributes.ReparsePoint) != 0)
+                        {
+                            stats.SkippedReparse++;
+                            if (entry.Depth == 0)
+                            {
+                                stats.Available = false;
+                                stats.UnavailableReason = "ReparsePoint";
+                            }
                             continue;
+                        }
                     }
-                    catch { continue; }
+                    catch (DirectoryNotFoundException)
+                    {
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "не найдена";
+                        }
+                        continue;
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "не найдена";
+                        }
+                        continue;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        stats.AccessErrors++;
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "нет доступа";
+                        }
+                        continue;
+                    }
+                    catch (SecurityException)
+                    {
+                        stats.AccessErrors++;
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "нет доступа";
+                        }
+                        continue;
+                    }
+                    catch (IOException)
+                    {
+                        stats.SkippedInUse++;
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "занята";
+                        }
+                        continue;
+                    }
+                    catch
+                    {
+                        stats.AccessErrors++;
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "ошибка чтения";
+                        }
+                        continue;
+                    }
 
                     string[] files;
-                    try { files = Directory.GetFiles(curPath); }
-                    catch { files = new string[0]; }
+                    try
+                    {
+                        files = Directory.GetFiles(curPath);
+                    }
+                    catch (DirectoryNotFoundException)
+                    {
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "не найдена";
+                        }
+                        continue;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        stats.AccessErrors++;
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "нет доступа";
+                        }
+                        continue;
+                    }
+                    catch (SecurityException)
+                    {
+                        stats.AccessErrors++;
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "нет доступа";
+                        }
+                        continue;
+                    }
+                    catch (IOException)
+                    {
+                        stats.SkippedInUse++;
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "занята";
+                        }
+                        continue;
+                    }
+                    catch
+                    {
+                        stats.AccessErrors++;
+                        if (entry.Depth == 0)
+                        {
+                            stats.Available = false;
+                            stats.UnavailableReason = "ошибка чтения";
+                        }
+                        continue;
+                    }
 
                     for (int i = 0; i < files.Length; i++)
                     {
                         try
                         {
                             FileInfo fi = new FileInfo(files[i]);
-                            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                            if (fi.LastWriteTimeUtc >= cutoffUtc || fi.CreationTimeUtc >= cutoffUtc) continue;
-                            if (HasReparsePointInPath(curPath)) break;
-                            if ((fi.Attributes & FileAttributes.ReadOnly) != 0)
+                            FileAttributes attrs = fi.Attributes;
+                            if ((attrs & FileAttributes.ReparsePoint) != 0)
                             {
-                                fi.Attributes = fi.Attributes & ~FileAttributes.ReadOnly;
+                                stats.SkippedReparse++;
+                                continue;
                             }
+                            if (fi.LastWriteTimeUtc >= cutoffUtc || fi.CreationTimeUtc >= cutoffUtc)
+                            {
+                                stats.SkippedFresh++;
+                                continue;
+                            }
+
                             long len = fi.Length;
-                            fi.Delete();
-                            freed += len;
-                            count++;
+                            if (dryRun)
+                            {
+                                stats.CandidateFiles++;
+                                stats.CandidateBytes += len;
+                            }
+                            else
+                            {
+                                if (HasReparsePointInPath(curPath))
+                                {
+                                    stats.SkippedReparse++;
+                                    break;
+                                }
+                                if ((attrs & FileAttributes.ReadOnly) != 0)
+                                {
+                                    fi.Attributes = attrs & ~FileAttributes.ReadOnly;
+                                }
+                                fi.Delete();
+                                stats.FreedBytes += len;
+                                stats.DeletedFiles++;
+                            }
                         }
-                        catch { }
+                        catch (FileNotFoundException)
+                        {
+                            // Файл уже исчез во время обхода
+                        }
+                        catch (DirectoryNotFoundException)
+                        {
+                            // Папка уже исчезла во время обхода
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            stats.AccessErrors++;
+                        }
+                        catch (SecurityException)
+                        {
+                            stats.AccessErrors++;
+                        }
+                        catch (PathTooLongException)
+                        {
+                            stats.AccessErrors++;
+                        }
+                        catch (IOException)
+                        {
+                            stats.SkippedInUse++;
+                        }
+                        catch
+                        {
+                            stats.AccessErrors++;
+                        }
                     }
 
-                    if (entry.Depth > 0)
+                    if (!dryRun && entry.Depth > 0)
                     {
                         entry.ChildrenQueued = true;
                         stack.Push(entry);
@@ -763,21 +1194,56 @@ namespace DerrtyOptimizer
                     if (entry.Depth < MAX_DEPTH)
                     {
                         string[] dirs;
-                        try { dirs = Directory.GetDirectories(curPath); }
-                        catch { dirs = new string[0]; }
+                        try
+                        {
+                            dirs = Directory.GetDirectories(curPath);
+                        }
+                        catch (DirectoryNotFoundException)
+                        {
+                            dirs = new string[0];
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            stats.AccessErrors++;
+                            dirs = new string[0];
+                        }
+                        catch (SecurityException)
+                        {
+                            stats.AccessErrors++;
+                            dirs = new string[0];
+                        }
+                        catch (IOException)
+                        {
+                            stats.SkippedInUse++;
+                            dirs = new string[0];
+                        }
+                        catch
+                        {
+                            stats.AccessErrors++;
+                            dirs = new string[0];
+                        }
 
                         for (int i = 0; i < dirs.Length; i++)
                         {
                             try
                             {
-                                if ((File.GetAttributes(dirs[i]) & FileAttributes.ReparsePoint) != 0) continue;
+                                if ((File.GetAttributes(dirs[i]) & FileAttributes.ReparsePoint) != 0)
+                                {
+                                    stats.SkippedReparse++;
+                                    continue;
+                                }
                                 stack.Push(new DirEntry(dirs[i], entry.Depth + 1));
                             }
-                            catch { }
+                            catch (DirectoryNotFoundException) { }
+                            catch (FileNotFoundException) { }
+                            catch (UnauthorizedAccessException) { stats.AccessErrors++; }
+                            catch (SecurityException) { stats.AccessErrors++; }
+                            catch (IOException) { stats.SkippedInUse++; }
+                            catch { stats.AccessErrors++; }
                         }
                     }
                 }
-                else
+                else if (!dryRun)
                 {
                     try
                     {
@@ -791,9 +1257,15 @@ namespace DerrtyOptimizer
                             }
                         }
                     }
+                    catch (DirectoryNotFoundException) { }
+                    catch (UnauthorizedAccessException) { }
+                    catch (SecurityException) { }
+                    catch (IOException) { }
                     catch { }
                 }
             }
+
+            return stats;
         }
 
         // ==================== [6] СЕТЬ, ПИНГ, DNS И ТЮНИНГ NIC / TCP ====================
@@ -1187,6 +1659,7 @@ namespace DerrtyOptimizer
             if (adapters == null || adapters.Count == 0) return null;
             if (adapters.Count == 1) return adapters[0];
 
+            string navError = "";
             while (true)
             {
                 UiTheme theme = UiCore.CurrentTheme;
@@ -1225,12 +1698,22 @@ namespace DerrtyOptimizer
                 UiCore.DrawStandaloneCard(sb, "АКТИВНЫЕ ФИЗИЧЕСКИЕ АДАПТЕРЫ (Up)", rows, theme.Accent);
                 UiCore.FlushFrame(sb);
 
-                UiCore.WritePrompt(string.Format("Выберите адаптер [1-{0}] | 0 / Esc \u2014 назад", adapters.Count));
+                if (navError.Length > 0)
+                {
+                    UiCore.WriteLine("  " + navError, UiCore.SEM_ERR, false);
+                }
+
+                UiCore.WritePrompt(string.Format("Выбор адаптера [1-{0}] | 0 / Esc \u2014 назад", adapters.Count));
                 bool escaped;
                 string raw = ReadLineOrEsc(out escaped);
                 if (escaped || raw == null) return null;
                 string trim = raw.Trim();
-                if (trim == "0" || trim.Length == 0) return null;
+                if (trim == "0") return null;
+                if (trim.Length == 0)
+                {
+                    navError = "";
+                    continue;
+                }
 
                 int num;
                 if (int.TryParse(trim, NumberStyles.Integer, CultureInfo.InvariantCulture, out num) &&
@@ -1238,6 +1721,7 @@ namespace DerrtyOptimizer
                 {
                     return adapters[num - 1];
                 }
+                navError = string.Format("Неверный ввод. Введи число [1-{0}] или 0 (Esc \u2014 назад).", adapters.Count);
             }
         }
 
@@ -1246,6 +1730,8 @@ namespace DerrtyOptimizer
             if (string.IsNullOrEmpty(nic.DriverSubKey))
             {
                 AddNicResult(resultRows, UiCore.SEM_ERR, "[НЕТ ВЕТКИ] Ветка драйвера адаптера в реестре не найдена.");
+                resultRows.Add(UiCore.BuildOperationSummaryLine("Итог Группы A", 0, 0, 1));
+                SessionLog.Error("NET", "NIC Группа A (" + nic.Name + "): ветка драйвера не найдена");
                 return;
             }
 
@@ -1262,10 +1748,14 @@ namespace DerrtyOptimizer
                 }
             }
 
+            int skippedCount = groupA.Count - toChange.Count;
+
             if (supported.Count == 0)
             {
                 AddNicResult(resultRows, UiCore.TEXT_SECONDARY,
                     "[НЕТ ПОДД.] Драйвер не предоставляет параметров энергосбережения Группы A.");
+                resultRows.Add(UiCore.BuildOperationSummaryLine("Итог Группы A", 0, groupA.Count, 0));
+                SessionLog.Info("NET", "NIC Группа A (" + nic.Name + "): нет поддерживаемых параметров (пропущено=" + groupA.Count + ")");
                 return;
             }
 
@@ -1273,6 +1763,8 @@ namespace DerrtyOptimizer
             {
                 AddNicResult(resultRows, UiCore.SEM_OK,
                     "Все поддерживаемые параметры энергосбережения NIC (" + supported.Count + ") уже отключены (\"0\").");
+                resultRows.Add(UiCore.BuildOperationSummaryLine("Итог Группы A", 0, groupA.Count, 0));
+                SessionLog.Info("NET", "NIC Группа A (" + nic.Name + "): все поддерживаемые параметры уже отключены (пропущено=" + groupA.Count + ")");
                 return;
             }
 
@@ -1286,10 +1778,13 @@ namespace DerrtyOptimizer
             if (!EnsureDynamicRegBackups(specs, out bErr))
             {
                 AddNicResult(resultRows, UiCore.SEM_ERR, "[БЭКАП] " + bErr + " \u2014 изменение отменено");
+                resultRows.Add(UiCore.BuildOperationSummaryLine("Итог Группы A", 0, skippedCount, toChange.Count));
+                SessionLog.Error("NET", "NIC Группа A (" + nic.Name + "): ошибка бэкапа (" + bErr + ")");
                 return;
             }
 
             int okCount = 0;
+            int errCount = 0;
             bool prevCritical = CriticalWorkRunning;
             CriticalWorkRunning = true;
             try
@@ -1306,11 +1801,13 @@ namespace DerrtyOptimizer
                     }
                     else if (rc == 1)
                     {
+                        errCount++;
                         AddNicResult(resultRows, UiCore.SEM_WARN,
                             "[НЕТ ПРАВ] " + toChange[i].ParamName + ": доступ к ветке драйвера запрещён");
                     }
                     else
                     {
+                        errCount++;
                         AddNicResult(resultRows, UiCore.SEM_ERR,
                             "[ОШИБКА] " + toChange[i].ParamName + ": " + wErr);
                     }
@@ -1320,6 +1817,12 @@ namespace DerrtyOptimizer
             {
                 CriticalWorkRunning = prevCritical;
             }
+
+            resultRows.Add(UiCore.BuildOperationSummaryLine("Итог Группы A", okCount, skippedCount, errCount));
+            string nicALog = string.Format("NIC Группа A ({0}): успешно={1}, пропущено={2}, ошибок={3}",
+                nic.Name, okCount, skippedCount, errCount);
+            if (errCount > 0) SessionLog.Warn("NET", nicALog);
+            else SessionLog.Info("NET", nicALog);
 
             if (okCount > 0)
             {
@@ -1332,12 +1835,14 @@ namespace DerrtyOptimizer
             if (string.IsNullOrEmpty(nic.DriverSubKey))
             {
                 AddNicResult(resultRows, UiCore.SEM_ERR, "[НЕТ ВЕТКИ] Ветка драйвера адаптера в реестре не найдена.");
+                SessionLog.Error("NET", "*InterruptModeration (" + nic.Name + "): ветка драйвера не найдена");
                 return;
             }
             if (!intMod.NdiExists)
             {
                 AddNicResult(resultRows, UiCore.TEXT_SECONDARY,
                     "[НЕТ ПОДД.] Параметр *InterruptModeration отсутствует в Ndi\\params драйвера.");
+                SessionLog.Info("NET", "*InterruptModeration (" + nic.Name + "): не поддерживается драйвером");
                 return;
             }
 
@@ -1349,6 +1854,7 @@ namespace DerrtyOptimizer
             {
                 AddNicResult(resultRows, UiCore.SEM_WARN,
                     "[НЕ ПОДД.] Значение \"" + targetVal + "\" отсутствует в enum параметра *InterruptModeration.");
+                SessionLog.Warn("NET", "*InterruptModeration (" + nic.Name + "): значение \"" + targetVal + "\" не поддерживается");
                 return;
             }
 
@@ -1360,6 +1866,7 @@ namespace DerrtyOptimizer
                 if (!UiCore.PromptConfirm("Всё равно отключить *InterruptModeration на Wi-Fi?", false, true))
                 {
                     AddNicResult(resultRows, UiCore.SEM_WARN, "Отменено: *InterruptModeration на Wi-Fi не изменялся.");
+                    SessionLog.Info("NET", "*InterruptModeration (" + nic.Name + ", Wi-Fi): отключение отменено");
                     return;
                 }
             }
@@ -1368,6 +1875,7 @@ namespace DerrtyOptimizer
             if (!EnsureDynamicRegBackup(RegistryHive.LocalMachine, nic.DriverSubKey, NIC_PARAM_INT_MOD, out bErr))
             {
                 AddNicResult(resultRows, UiCore.SEM_ERR, "[БЭКАП] " + bErr + " \u2014 изменение отменено");
+                SessionLog.Error("NET", "*InterruptModeration (" + nic.Name + "): ошибка бэкапа (" + bErr + ")");
                 return;
             }
 
@@ -1388,17 +1896,20 @@ namespace DerrtyOptimizer
                 string lbl = (targetVal == "0") ? "[ВЫКЛ (\"0\")]" : "[ВКЛ (\"1\")]";
                 AddNicResult(resultRows, UiCore.SEM_OK,
                     "[OK] *InterruptModeration " + UiCore.CH_ARROW + " " + lbl);
+                SessionLog.Info("NET", "*InterruptModeration (" + nic.Name + ") -> \"" + targetVal + "\"");
                 reconnectNote = true;
             }
             else if (rc == 1)
             {
                 AddNicResult(resultRows, UiCore.SEM_WARN,
                     "[НЕТ ПРАВ] *InterruptModeration: доступ к ветке драйвера запрещён");
+                SessionLog.Warn("NET", "*InterruptModeration (" + nic.Name + "): нет прав записи");
             }
             else
             {
                 AddNicResult(resultRows, UiCore.SEM_ERR,
                     "[ОШИБКА] *InterruptModeration: " + wErr);
+                SessionLog.Error("NET", "*InterruptModeration (" + nic.Name + "): " + wErr);
             }
         }
 
@@ -1408,6 +1919,7 @@ namespace DerrtyOptimizer
             {
                 AddNicResult(resultRows, UiCore.SEM_ERR,
                     "[НЕТ ВЕТКИ] Ветка Tcpip\\Parameters\\Interfaces\\" + nic.Id + " не найдена.");
+                SessionLog.Error("NET", "TCP Nagle (" + nic.Name + "): ветка интерфейса не найдена");
                 return;
             }
 
@@ -1419,6 +1931,7 @@ namespace DerrtyOptimizer
             if (!EnsureDynamicRegBackups(specs, out bErr))
             {
                 AddNicResult(resultRows, UiCore.SEM_ERR, "[БЭКАП] " + bErr + " \u2014 изменение отменено");
+                SessionLog.Error("NET", "TCP Nagle (" + nic.Name + "): ошибка бэкапа (" + bErr + ")");
                 return;
             }
 
@@ -1443,17 +1956,21 @@ namespace DerrtyOptimizer
                 {
                     AddNicResult(resultRows, UiCore.SEM_OK,
                         "[OK] Алгоритм Нейгла отключён: TcpAckFrequency=1, TCPNoDelay=1 (REG_DWORD)");
+                    SessionLog.Info("NET", "TCP Nagle (" + nic.Name + "): отключён (TcpAckFrequency=1, TCPNoDelay=1)");
                     reconnectNote = true;
                 }
                 else if (rc1 == 1 || rc2 == 1)
                 {
                     AddNicResult(resultRows, UiCore.SEM_WARN,
                         "[НЕТ ПРАВ] Доступ к ветке Tcpip\\Parameters\\Interfaces запрещён");
+                    SessionLog.Warn("NET", "TCP Nagle (" + nic.Name + "): нет прав записи");
                 }
                 else
                 {
+                    string tcpErr = err1.Length > 0 ? err1 : err2;
                     AddNicResult(resultRows, UiCore.SEM_ERR,
-                        "[ОШИБКА] TCP Nagle: " + (err1.Length > 0 ? err1 : err2));
+                        "[ОШИБКА] TCP Nagle: " + tcpErr);
+                    SessionLog.Error("NET", "TCP Nagle (" + nic.Name + "): " + tcpErr);
                 }
                 return;
             }
@@ -1500,17 +2017,20 @@ namespace DerrtyOptimizer
             {
                 AddNicResult(resultRows, UiCore.SEM_OK,
                     "[OK] Параметры Нейгла (TcpAckFrequency / TCPNoDelay) сброшены к исходным.");
+                SessionLog.Info("NET", "TCP Nagle (" + nic.Name + "): сброшен к исходным значениям");
                 reconnectNote = true;
             }
             else if (hadAccessDenied)
             {
                 AddNicResult(resultRows, UiCore.SEM_WARN,
                     "[НЕТ ПРАВ] Доступ к ветке Tcpip\\Parameters\\Interfaces запрещён");
+                SessionLog.Warn("NET", "Сброс TCP Nagle (" + nic.Name + "): нет прав записи");
             }
             else
             {
                 AddNicResult(resultRows, UiCore.SEM_ERR,
                     "[ОШИБКА] Сброс TCP Nagle: " + lastErr);
+                SessionLog.Error("NET", "Сброс TCP Nagle (" + nic.Name + "): " + lastErr);
             }
         }
 
@@ -1614,7 +2134,6 @@ namespace DerrtyOptimizer
                         " " + UiCore.Bold() + UiCore.Fg(stCol) + PadFixed(stDisp, 14) + UiCore.Normal());
                 }
                 UiCore.DrawStandaloneCard(sb, "ГРУППА A: ЭНЕРГОСБЕРЕЖЕНИЕ NIC (БЕЗОПАСНЫЙ ПРЕСЕТ)", rowsA, theme.Accent);
-                sb.Append(UiCore.CanvasEol());
 
                 // Карточка Группы B (Interrupt Moderation) и TCP Nagle
                 List<string> rowsB = new List<string>();
@@ -1692,7 +2211,6 @@ namespace DerrtyOptimizer
 
                 UiCore.FlushFrame(sb);
 
-                UiCore.WriteEmptyLine();
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Группа A: Отключить энергосбережение NIC (только поддерживаемые \u2192 \"0\")", UiCore.TEXT_PRIMARY, false);
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Группа B: Переключить *InterruptModeration (\"0\" / \"1\")", UiCore.TEXT_PRIMARY, false);
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " TCP Nagle: Переключить TcpAckFrequency=1 и TCPNoDelay=1 (вкл / сброс)", UiCore.TEXT_PRIMARY, false);
@@ -1716,6 +2234,10 @@ namespace DerrtyOptimizer
                 if (ch == "0") return;
 
                 resultRows.Clear();
+                if (ch.Length == 0)
+                {
+                    continue;
+                }
                 if (ch == "1")
                 {
                     ApplyNicGroupAPreset(selected, groupA, resultRows, ref reconnectNote);
@@ -1735,6 +2257,10 @@ namespace DerrtyOptimizer
                     {
                         selected = nextNic;
                     }
+                }
+                else
+                {
+                    AddNicResult(resultRows, UiCore.SEM_ERR, "Неверный ввод. Доступно " + promptRange + " (Esc \u2014 назад).");
                 }
             }
         }
@@ -1786,12 +2312,17 @@ namespace DerrtyOptimizer
                 avg = (double)sum / times.Count;
                 UiCore.WriteEmptyLine();
                 UiCore.WriteLine(string.Format("  Итог: Min={0} мс | Avg={1:F1} мс | Max={2} мс | Потерь={3}/8", min, avg, max, lost), UiCore.CurrentTheme.Accent, true);
+                SessionLog.Info("NET", string.Format("Пинг 1.1.1.1: Min={0} мс, Avg={1:F1} мс, Max={2} мс, Потерь={3}/8", min, avg, max, lost));
+            }
+            else
+            {
+                SessionLog.Warn("NET", "Пинг 1.1.1.1: 100% потерь (" + lost + "/8)");
             }
 
             List<AdviceItem> tips = new List<AdviceItem>();
             if (lost > 0)
             {
-                tips.Add(MakeTip("ПОТЕРИ ПАКЕТОВ", ConsoleColor.Red, "Есть потери! В онлайн-играх будут лаги. Перейди с Wi-Fi на кабель, проверь провод и перезагрузи роутер."));
+                tips.Add(MakeTip("ПОТЕРИ ПАКЕТОВ", ConsoleColor.Red, "Есть потери пакетов — это вызывает лаги в онлайн-играх. Проверь патч-корд, Wi-Fi или перезагрузи роутер."));
             }
             else if (times.Count > 0 && (max - min) > 15)
             {
@@ -1811,7 +2342,9 @@ namespace DerrtyOptimizer
             UiCore.WriteEmptyLine();
             if (UiCore.PromptConfirm("Сбросить кэш DNS (ipconfig /flushdns)?", false, false))
             {
-                string flushOut = TrimLinesRight(RunCmd(ExeIpConfig, "/flushdns"));
+                int flushCode;
+                string flushOut = TrimLinesRight(RunCmdEx(ExeIpConfig, "/flushdns", 15000, out flushCode));
+                SessionLog.Info("NET", "Сброс кэша DNS (ipconfig /flushdns): код=" + flushCode);
                 string[] fLines = flushOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 0; i < fLines.Length; i++)
                 {
@@ -1824,6 +2357,7 @@ namespace DerrtyOptimizer
 
         static void MenuNetworkCheck()
         {
+            string navError = "";
             while (true)
             {
                 UiCore.BeginScreen("СЕТЬ, ПИНГ, DNS И ТЮНИНГ АДАПТЕРА (NIC + TCP)");
@@ -1855,8 +2389,13 @@ namespace DerrtyOptimizer
 
                 List<AdviceItem> tips = new List<AdviceItem>();
                 tips.Add(MakeTip("ТЮНИНГ NIC", Accent, "В пункте [3] можно безопасно отключить энергосбережение адаптера (EEE/Green Ethernet), управлять *InterruptModeration и отключить алгоритм Нейгла (TCP)."));
-                tips.Add(MakeTip("ДИАГНОСТИКА", ConsoleColor.Cyan, "Пункт [1] проверяет стабильность пинга и потери пакетов до 1.1.1.1, а [2] мгновенно сбрасывает системный кэш DNS."));
+                tips.Add(MakeTip("ДИАГНОСТИКА", ConsoleColor.Cyan, "Пункт [1] проверяет стабильность пинга и потери до 1.1.1.1, а [2] сбрасывает системный кэш DNS."));
                 DrawAdviceBox("СОВЕТ", tips);
+
+                if (navError.Length > 0)
+                {
+                    UiCore.WriteLine("  " + navError, UiCore.SEM_ERR, false);
+                }
 
                 UiCore.WritePrompt("Выбор [0-3] | Esc \u2014 назад");
                 bool escaped;
@@ -1864,15 +2403,24 @@ namespace DerrtyOptimizer
                 if (escaped || rawCh == null) return;
                 string ch = rawCh.Trim();
 
-                if (ch == "0" || ch == "") return;
+                if (ch == "0") return;
+                if (ch.Length == 0)
+                {
+                    navError = "";
+                    continue;
+                }
                 if (ch == "1")
                 {
+                    navError = "";
                     RunNetworkPingCheck();
                 }
                 else if (ch == "2")
                 {
+                    navError = "";
                     UiCore.WriteEmptyLine();
-                    string flushOut = TrimLinesRight(RunCmd(ExeIpConfig, "/flushdns"));
+                    int flushCode;
+                    string flushOut = TrimLinesRight(RunCmdEx(ExeIpConfig, "/flushdns", 15000, out flushCode));
+                    SessionLog.Info("NET", "Быстрый сброс кэша DNS (ipconfig /flushdns): код=" + flushCode);
                     string[] fLines = flushOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
                     for (int i = 0; i < fLines.Length; i++)
                     {
@@ -1882,7 +2430,12 @@ namespace DerrtyOptimizer
                 }
                 else if (ch == "3")
                 {
+                    navError = "";
                     MenuNicAndTcpTuning();
+                }
+                else
+                {
+                    navError = "Неверный ввод. Введи 1, 2, 3 или 0 (Esc \u2014 назад).";
                 }
             }
         }
@@ -2067,10 +2620,19 @@ namespace DerrtyOptimizer
             return items;
         }
 
+        static void AddStartupStatusWrapped(List<string> statusRows, Rgb color, string plainText)
+        {
+            List<string> wrapped = WrapTextTwoWidths(plainText, 76, 76);
+            for (int i = 0; i < wrapped.Count; i++)
+            {
+                string lead = (i == 0) ? ("  " + UiCore.Bold() + UiCore.Fg(color) + UiCore.CH_SQ + " ") : ("    " + UiCore.Fg(color));
+                statusRows.Add(lead + wrapped[i] + UiCore.Normal());
+            }
+        }
+
         static void MenuStartupAndProcesses()
         {
-            string statusBanner = "";
-            Rgb statusColor = UiCore.SEM_OK;
+            List<string> statusRows = new List<string>();
 
             while (true)
             {
@@ -2135,8 +2697,11 @@ namespace DerrtyOptimizer
                 else
                 {
                     stRows.Add(
-                        "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
-                        "#    Статус  Источник  Программа");
+                        " " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                        PadFixed("#", 4) + " " +
+                        PadFixed("Статус", 6) + "  " +
+                        PadFixed("Источник", 8) + " " +
+                        "Программа");
 
                     for (int i = 0; i < startupItems.Count; i++)
                     {
@@ -2155,7 +2720,7 @@ namespace DerrtyOptimizer
                         string row =
                             " " + UiCore.Bold() + UiCore.Fg(theme.Accent) + idxStr + UiCore.Normal() +
                             " " + UiCore.Bold() + UiCore.Fg(stRgb) + stStr + UiCore.Normal() +
-                            "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(it.SourceTag, 7) +
+                            "  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + PadFixed(it.SourceTag, 8) +
                             " " + UiCore.Fg(nameRgb) + dispName + sysTag;
                         stRows.Add(row);
                     }
@@ -2168,12 +2733,15 @@ namespace DerrtyOptimizer
                     UiCore.Fg(UiCore.TEXT_PRIMARY) + " Игровой сторож (Game Watchdog): High Priority, обход Ядра 0 и FSO");
                 sb.Append(UiCore.CanvasEol());
 
-                if (statusBanner.Length > 0)
+                if (statusRows.Count > 0)
                 {
                     sb.Append(UiCore.CanvasEol());
-                    sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
-                    sb.Append(UiCore.LeftMargin() + "  " + UiCore.Bold() + UiCore.Fg(statusColor) + UiCore.CH_SQ + " " + statusBanner + UiCore.Normal());
-                    sb.Append(UiCore.CanvasEol());
+                    for (int i = 0; i < statusRows.Count; i++)
+                    {
+                        sb.Append(UiCore.Bg(UiCore.BG_CANVAS));
+                        sb.Append(UiCore.LeftMargin() + statusRows[i]);
+                        sb.Append(UiCore.CanvasEol());
+                    }
                 }
 
                 UiCore.FlushFrame(sb);
@@ -2184,7 +2752,10 @@ namespace DerrtyOptimizer
                 tips.Add(MakeTip("СИСТЕМА", ConsoleColor.Yellow, "Элементы [СИСТЕМА] (защита, аудио, GPU, тачпад) защищены дополнительным подтверждением перед отключением."));
                 DrawAdviceBox("СОВЕТ", tips);
 
-                UiCore.WritePrompt("Номера (2, 5) | W/\u0426 \u2014 Game Watchdog | 0 / Esc \u2014 назад");
+                string stPrompt = (startupItems.Count > 0)
+                    ? string.Format("Номера [1-{0}] (2, 5) | W/\u0426 \u2014 Watchdog | 0 / Esc \u2014 назад", startupItems.Count)
+                    : "W/\u0426 \u2014 Game Watchdog | 0 / Esc \u2014 назад";
+                UiCore.WritePrompt(stPrompt);
                 bool escaped;
                 string rawInput = ReadLineOrEsc(out escaped);
                 if (escaped || rawInput == null)
@@ -2199,13 +2770,13 @@ namespace DerrtyOptimizer
                 }
                 if (trimmed.Length == 0)
                 {
-                    statusBanner = "";
+                    statusRows.Clear();
                     continue;
                 }
                 if (trimmed.Length == 1 && UiCore.NormalizeStartupCommand(trimmed[0]) == 'w')
                 {
                     MenuGameWatchdog();
-                    statusBanner = "";
+                    statusRows.Clear();
                     continue;
                 }
 
@@ -2242,10 +2813,13 @@ namespace DerrtyOptimizer
 
                 if (exitRequested) return;
 
+                statusRows.Clear();
                 if (selectedIndices.Count == 0)
                 {
-                    statusBanner = "Неверный ввод. Введи номера от 1 до " + startupItems.Count + " (или W, 0 / Esc).";
-                    statusColor = UiCore.SEM_ERR;
+                    string errText = (startupItems.Count > 0)
+                        ? ("Неверный ввод. Введи номера [1-" + startupItems.Count + "] или W, 0 / Esc.")
+                        : "Список автозагрузки пуст. Введи W или 0 / Esc.";
+                    AddStartupStatusWrapped(statusRows, UiCore.SEM_ERR, errText);
                     continue;
                 }
 
@@ -2293,14 +2867,24 @@ namespace DerrtyOptimizer
                     }
                 }
 
-                List<string> summaryParts = new List<string>();
-                if (changedList.Count > 0) summaryParts.Add("Изменено: " + string.Join(", ", changedList.ToArray()));
-                if (skippedList.Count > 0) summaryParts.Add("Отменено: " + string.Join(", ", skippedList.ToArray()));
-                if (invalidTokens.Count > 0) summaryParts.Add("Не найдено: " + string.Join(", ", invalidTokens.ToArray()));
-                if (errorList.Count > 0) summaryParts.Add("Ошибки: " + string.Join("; ", errorList.ToArray()));
+                int stOk = changedList.Count;
+                int stSkipped = skippedList.Count + invalidTokens.Count;
+                int stErrors = errorList.Count;
+                statusRows.Add(UiCore.BuildOperationSummaryLine("Итог автозагрузки", stOk, stSkipped, stErrors));
 
-                statusBanner = UiCore.TruncatePlain(string.Join(" | ", summaryParts.ToArray()), 70);
-                statusColor = (errorList.Count > 0) ? UiCore.SEM_ERR : ((changedList.Count > 0) ? UiCore.SEM_OK : UiCore.SEM_WARN);
+                if (changedList.Count > 0)
+                    AddStartupStatusWrapped(statusRows, UiCore.SEM_OK, "Изменено: " + string.Join(", ", changedList.ToArray()));
+                if (skippedList.Count > 0)
+                    AddStartupStatusWrapped(statusRows, UiCore.SEM_WARN, "Отменено: " + string.Join(", ", skippedList.ToArray()));
+                if (invalidTokens.Count > 0)
+                    AddStartupStatusWrapped(statusRows, UiCore.SEM_WARN, "Не найдено: " + string.Join(", ", invalidTokens.ToArray()));
+                if (errorList.Count > 0)
+                    AddStartupStatusWrapped(statusRows, UiCore.SEM_ERR, "Ошибки: " + string.Join("; ", errorList.ToArray()));
+
+                string stLog = string.Format("Автозагрузка: успешно={0}, пропущено={1}, ошибок={2}", stOk, stSkipped, stErrors);
+                if (changedList.Count > 0) stLog += " | Изменено: " + string.Join(", ", changedList.ToArray());
+                if (errorList.Count > 0) SessionLog.Warn("STARTUP", stLog + " | Ошибки: " + string.Join("; ", errorList.ToArray()));
+                else SessionLog.Info("STARTUP", stLog);
             }
         }
 
@@ -2679,7 +3263,7 @@ namespace DerrtyOptimizer
             UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Выбрать из списка запущенных процессов (без системных)", UiCore.TEXT_PRIMARY, false);
             UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Ввести имя .exe вручную (например: cs2.exe)", UiCore.TEXT_PRIMARY, false);
             UiCore.WriteLine("    [0] Отмена", UiCore.TEXT_SECONDARY, false);
-            UiCore.WriteInlinePrompt("Выбор [0-2], Esc \u2014 отмена: ");
+            UiCore.WriteInlinePrompt("Выбор [0-2] | Esc \u2014 отмена");
 
             bool mEsc;
             string mRaw = ReadLineOrEsc(out mEsc);
@@ -2688,7 +3272,7 @@ namespace DerrtyOptimizer
 
             if (mCh == "2")
             {
-                UiCore.WriteInlinePrompt("Имя процесса (например, dota2.exe), Esc \u2014 отмена: ");
+                UiCore.WriteInlinePrompt("Имя процесса (пример: dota2.exe) | Esc \u2014 отмена");
                 bool nEsc;
                 string nRaw = ReadLineOrEsc(out nEsc);
                 if (nEsc || nRaw == null || nRaw.Trim().Length == 0) return;
@@ -2714,126 +3298,161 @@ namespace DerrtyOptimizer
                 if (SaveWatchdogConfig(cfg, out sErr))
                 {
                     AddWatchdogResult(resultRows, UiCore.SEM_OK, "[OK] Добавлено в games.txt: " + norm);
+                    SessionLog.Info("WATCHDOG", "Добавлена игра: " + norm);
                 }
                 else
                 {
                     cfg.Games.RemoveAt(cfg.Games.Count - 1);
                     AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + sErr);
+                    SessionLog.Error("WATCHDOG", "Ошибка сохранения games.txt при добавлении " + norm + ": " + sErr);
                 }
                 return;
             }
 
-            if (mCh != "1") return;
-
-            List<ProcMemInfo> procs = CaptureUserProcessesForWatchdog();
-            int showCount = Math.Min(24, procs.Count);
-            if (showCount == 0)
+            if (mCh != "1")
             {
-                AddWatchdogResult(resultRows, UiCore.SEM_WARN, "Подходящих пользовательских процессов не найдено.");
+                if (mCh != "0" && mCh.Length > 0)
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "Неверный ввод. Доступно [0-2] (Esc \u2014 отмена).");
+                }
                 return;
             }
 
-            HashSet<string> existingBases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < cfg.Games.Count; i++)
+            string pickErr = "";
+            while (true)
             {
-                existingBases.Add(StripExeSuffix(cfg.Games[i]));
-            }
-
-            UiTheme theme = UiCore.CurrentTheme;
-            StringBuilder sb = new StringBuilder(4096);
-            UiCore.BeginFrame(sb, 3, false);
-            UiCore.AppendHudTop(sb, theme, theme.HudTitle);
-            UiCore.AppendPanelRow(sb, theme,
-                "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
-                UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБОР ИГРЫ ИЗ ТЕКУЩИХ ПОЛЬЗОВАТЕЛЬСКИХ ПРОЦЕССОВ" + UiCore.Normal());
-            UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Отмена", theme.Name);
-            sb.Append(UiCore.CanvasEol());
-
-            List<string> pRows = new List<string>();
-            int half = (showCount + 1) / 2;
-            for (int r = 0; r < half; r++)
-            {
-                ProcMemInfo left = procs[r];
-                bool leftIn = existingBases.Contains(left.Name);
-                string leftIdx = string.Format("[{0,2}]", r + 1);
-                string leftTag = leftIn ? "*" : " ";
-                string leftCol =
-                    " " + UiCore.Bold() + UiCore.Fg(theme.Accent) + leftIdx + UiCore.Normal() +
-                    UiCore.Fg(leftIn ? UiCore.SEM_OK : UiCore.TEXT_PRIMARY) + leftTag +
-                    PadFixed(UiCore.TruncatePlain(left.Name + ".exe", 21), 21) +
-                    UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("{0,6:F0} МБ", left.Bytes / 1048576.0);
-
-                string rightCol = "";
-                int r2 = r + half;
-                if (r2 < showCount)
+                List<ProcMemInfo> procs = CaptureUserProcessesForWatchdog();
+                int showCount = Math.Min(24, procs.Count);
+                if (showCount == 0)
                 {
-                    ProcMemInfo right = procs[r2];
-                    bool rightIn = existingBases.Contains(right.Name);
-                    string rightIdx = string.Format("[{0,2}]", r2 + 1);
-                    string rightTag = rightIn ? "*" : " ";
-                    rightCol =
-                        UiCore.Bold() + UiCore.Fg(theme.Accent) + rightIdx + UiCore.Normal() +
-                        UiCore.Fg(rightIn ? UiCore.SEM_OK : UiCore.TEXT_PRIMARY) + rightTag +
-                        PadFixed(UiCore.TruncatePlain(right.Name + ".exe", 21), 21) +
-                        UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("{0,6:F0} МБ", right.Bytes / 1048576.0);
+                    AddWatchdogResult(resultRows, UiCore.SEM_WARN, "Подходящих пользовательских процессов не найдено.");
+                    return;
                 }
 
-                pRows.Add(
-                    UiCore.PadRightAnsi(leftCol, 39) +
-                    " " + UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.TH_V + " " +
-                    rightCol);
-            }
-            pRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Символ * означает, что процесс уже добавлен в games.txt.");
-            UiCore.DrawStandaloneCard(sb, "ЗАПУЩЕННЫЕ ПРОЦЕССЫ (ТОП-" + showCount + " ПО ОЗУ)", pRows, theme.Accent);
-            UiCore.FlushFrame(sb);
-
-            UiCore.WritePrompt(string.Format("Номера для добавления (1-{0}, пример: 1, 3) | 0 / Esc \u2014 отмена", showCount));
-            bool pEsc;
-            string pRaw = ReadLineOrEsc(out pEsc);
-            if (pEsc || pRaw == null) return;
-            string pTrim = pRaw.Trim();
-            if (pTrim == "0" || pTrim.Length == 0) return;
-
-            string[] tokens = pTrim.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            List<string> added = new List<string>();
-            for (int i = 0; i < tokens.Length; i++)
-            {
-                int idx;
-                if (int.TryParse(tokens[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out idx) &&
-                    idx >= 1 && idx <= showCount)
+                HashSet<string> existingBases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < cfg.Games.Count; i++)
                 {
-                    string norm, nErr;
-                    if (TryNormalizeGameExe(procs[idx - 1].Name + ".exe", out norm, out nErr))
+                    existingBases.Add(StripExeSuffix(cfg.Games[i]));
+                }
+
+                UiTheme theme = UiCore.CurrentTheme;
+                StringBuilder sb = new StringBuilder(4096);
+                UiCore.BeginFrame(sb, 3, false);
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                UiCore.AppendPanelRow(sb, theme,
+                    "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "ВЫБОР ИГРЫ ИЗ ТЕКУЩИХ ПОЛЬЗОВАТЕЛЬСКИХ ПРОЦЕССОВ" + UiCore.Normal());
+                UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Отмена", theme.Name);
+                sb.Append(UiCore.CanvasEol());
+
+                List<string> pRows = new List<string>();
+                int half = (showCount + 1) / 2;
+                for (int r = 0; r < half; r++)
+                {
+                    ProcMemInfo left = procs[r];
+                    bool leftIn = existingBases.Contains(left.Name);
+                    string leftIdx = string.Format("[{0,2}]", r + 1);
+                    string leftTag = leftIn ? "*" : " ";
+                    string leftCol =
+                        " " + UiCore.Bold() + UiCore.Fg(theme.Accent) + leftIdx + UiCore.Normal() +
+                        UiCore.Fg(leftIn ? UiCore.SEM_OK : UiCore.TEXT_PRIMARY) + leftTag +
+                        PadFixed(UiCore.TruncatePlain(left.Name + ".exe", 21), 21) +
+                        UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("{0,6:F0} МБ", left.Bytes / 1048576.0);
+
+                    string rightCol = "";
+                    int r2 = r + half;
+                    if (r2 < showCount)
                     {
-                        bool exists = false;
-                        for (int k = 0; k < cfg.Games.Count; k++)
+                        ProcMemInfo right = procs[r2];
+                        bool rightIn = existingBases.Contains(right.Name);
+                        string rightIdx = string.Format("[{0,2}]", r2 + 1);
+                        string rightTag = rightIn ? "*" : " ";
+                        rightCol =
+                            UiCore.Bold() + UiCore.Fg(theme.Accent) + rightIdx + UiCore.Normal() +
+                            UiCore.Fg(rightIn ? UiCore.SEM_OK : UiCore.TEXT_PRIMARY) + rightTag +
+                            PadFixed(UiCore.TruncatePlain(right.Name + ".exe", 21), 21) +
+                            UiCore.Fg(UiCore.TEXT_SECONDARY) + string.Format("{0,6:F0} МБ", right.Bytes / 1048576.0);
+                    }
+
+                    pRows.Add(
+                        UiCore.PadRightAnsi(leftCol, 39) +
+                        " " + UiCore.Fg(UiCore.BORDER_MUTED) + UiCore.TH_V + " " +
+                        rightCol);
+                }
+                pRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Символ * означает, что процесс уже добавлен в games.txt.");
+                UiCore.DrawStandaloneCard(sb, "ЗАПУЩЕННЫЕ ПРОЦЕССЫ (ТОП-" + showCount + " ПО ОЗУ)", pRows, theme.Accent);
+                UiCore.FlushFrame(sb);
+
+                if (pickErr.Length > 0)
+                {
+                    UiCore.WriteLine("  " + pickErr, UiCore.SEM_ERR, false);
+                }
+
+                UiCore.WritePrompt(string.Format("Номера для добавления [1-{0}] (пример: 1, 3) | 0 / Esc \u2014 отмена", showCount));
+                bool pEsc;
+                string pRaw = ReadLineOrEsc(out pEsc);
+                if (pEsc || pRaw == null) return;
+                string pTrim = pRaw.Trim();
+                if (pTrim == "0") return;
+                if (pTrim.Length == 0)
+                {
+                    pickErr = "";
+                    continue;
+                }
+
+                string[] tokens = pTrim.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                List<string> added = new List<string>();
+                int validPicked = 0;
+                for (int i = 0; i < tokens.Length; i++)
+                {
+                    int idx;
+                    if (int.TryParse(tokens[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out idx) &&
+                        idx >= 1 && idx <= showCount)
+                    {
+                        validPicked++;
+                        string norm, nErr;
+                        if (TryNormalizeGameExe(procs[idx - 1].Name + ".exe", out norm, out nErr))
                         {
-                            if (cfg.Games[k].Equals(norm, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
-                        }
-                        if (!exists)
-                        {
-                            cfg.Games.Add(norm);
-                            added.Add(norm);
+                            bool exists = false;
+                            for (int k = 0; k < cfg.Games.Count; k++)
+                            {
+                                if (cfg.Games[k].Equals(norm, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+                            }
+                            if (!exists)
+                            {
+                                cfg.Games.Add(norm);
+                                added.Add(norm);
+                            }
                         }
                     }
                 }
-            }
 
-            if (added.Count == 0)
-            {
-                AddWatchdogResult(resultRows, UiCore.SEM_WARN, "Новые процессы не выбраны (или уже есть в списке).");
+                if (validPicked == 0)
+                {
+                    pickErr = string.Format("Неверный ввод. Введи номера [1-{0}] или 0 (Esc \u2014 отмена).", showCount);
+                    continue;
+                }
+
+                if (added.Count == 0)
+                {
+                    pickErr = "Выбранные процессы уже есть в списке games.txt (0 / Esc \u2014 отмена).";
+                    continue;
+                }
+
+                string saveErr;
+                if (SaveWatchdogConfig(cfg, out saveErr))
+                {
+                    string addedStr = string.Join(", ", added.ToArray());
+                    AddWatchdogResult(resultRows, UiCore.SEM_OK, "[OK] Добавлено: " + addedStr);
+                    SessionLog.Info("WATCHDOG", "Добавлены игры: " + addedStr);
+                }
+                else
+                {
+                    for (int i = 0; i < added.Count; i++) cfg.Games.Remove(added[i]);
+                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + saveErr);
+                    SessionLog.Error("WATCHDOG", "Ошибка сохранения games.txt: " + saveErr);
+                }
                 return;
-            }
-
-            string saveErr;
-            if (SaveWatchdogConfig(cfg, out saveErr))
-            {
-                AddWatchdogResult(resultRows, UiCore.SEM_OK, "[OK] Добавлено: " + string.Join(", ", added.ToArray()));
-            }
-            else
-            {
-                for (int i = 0; i < added.Count; i++) cfg.Games.Remove(added[i]);
-                AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + saveErr);
             }
         }
 
@@ -2846,7 +3465,7 @@ namespace DerrtyOptimizer
             }
 
             UiCore.WriteEmptyLine();
-            UiCore.WriteInlinePrompt(string.Format("Номера игр для удаления [1-{0}] (пример: 1, 2), Esc \u2014 отмена: ", cfg.Games.Count));
+            UiCore.WriteInlinePrompt(string.Format("Номера игр для удаления [1-{0}] (пример: 1, 2) | 0 / Esc \u2014 отмена", cfg.Games.Count));
             bool rEsc;
             string rRaw = ReadLineOrEsc(out rEsc);
             if (rEsc || rRaw == null) return;
@@ -2884,12 +3503,15 @@ namespace DerrtyOptimizer
             string sErr;
             if (SaveWatchdogConfig(cfg, out sErr))
             {
-                AddWatchdogResult(resultRows, UiCore.SEM_OK, "[OK] Удалено: " + string.Join(", ", removedNames.ToArray()));
+                string remStr = string.Join(", ", removedNames.ToArray());
+                AddWatchdogResult(resultRows, UiCore.SEM_OK, "[OK] Удалено: " + remStr);
+                SessionLog.Info("WATCHDOG", "Удалены игры: " + remStr);
             }
             else
             {
                 cfg.Games = backupList;
                 AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + sErr);
+                SessionLog.Error("WATCHDOG", "Ошибка сохранения games.txt при удалении: " + sErr);
             }
         }
 
@@ -3017,24 +3639,29 @@ namespace DerrtyOptimizer
                 {
                     AddWatchdogResult(resultRows, UiCore.SEM_OK,
                         "[OK] FSO отключён (" + FSO_TOKEN + ") для " + fname);
+                    SessionLog.Info("FSO", "FSO отключён для " + exePath);
                 }
                 else
                 {
                     AddWatchdogResult(resultRows, UiCore.SEM_OK,
                         "[OK] FSO возвращён к стандарту для " + fname + (newVal != null ? " (другие флаги сохранены)" : ""));
+                    SessionLog.Info("FSO", "FSO возвращён к стандарту для " + exePath);
                 }
             }
             catch (UnauthorizedAccessException)
             {
                 AddWatchdogResult(resultRows, UiCore.SEM_WARN, "[НЕТ ПРАВ] Нет доступа к ветке AppCompatFlags\\Layers.");
+                SessionLog.Warn("FSO", "Нет доступа к AppCompatFlags\\Layers для " + exePath);
             }
             catch (SecurityException)
             {
                 AddWatchdogResult(resultRows, UiCore.SEM_WARN, "[НЕТ ПРАВ] Нет доступа к ветке AppCompatFlags\\Layers.");
+                SessionLog.Warn("FSO", "Нет прав к AppCompatFlags\\Layers для " + exePath);
             }
             catch (Exception ex)
             {
                 AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Запись FSO: " + ex.Message);
+                SessionLog.Error("FSO", "Ошибка записи FSO для " + exePath, ex);
             }
             finally
             {
@@ -3044,132 +3671,158 @@ namespace DerrtyOptimizer
 
         static void HandleWatchdogFsoMenu(WatchdogConfig cfg, List<string> resultRows)
         {
-            List<RunningGameTarget> running = FindRunningListedGames(cfg);
+            string fsoStatus = "";
+            Rgb fsoStatusCol = UiCore.SEM_ERR;
 
-            UiTheme theme = UiCore.CurrentTheme;
-            StringBuilder sb = new StringBuilder(4096);
-            UiCore.BeginFrame(sb, 3, false);
-            UiCore.AppendHudTop(sb, theme, theme.HudTitle);
-            UiCore.AppendPanelRow(sb, theme,
-                "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
-                UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "УПРАВЛЕНИЕ FSO (DisableFullscreenOptimizations)" + UiCore.Normal());
-            UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад", theme.Name);
-            sb.Append(UiCore.CanvasEol());
-
-            List<string> fRows = new List<string>();
-            if (running.Count == 0)
+            while (true)
             {
-                fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Запущенных игр из games.txt сейчас не обнаружено.");
-                fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Можно выбрать [P] и указать полный путь к .exe вручную.");
-            }
-            else
-            {
-                fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
-                    PadFixed("#", 4) + " " +
-                    PadFixed("Процесс", 17) + " " +
-                    PadFixed("Статус FSO", 20) + " " +
-                    "Путь (.exe)");
+                List<RunningGameTarget> running = FindRunningListedGames(cfg);
 
-                for (int i = 0; i < running.Count; i++)
+                UiTheme theme = UiCore.CurrentTheme;
+                StringBuilder sb = new StringBuilder(4096);
+                UiCore.BeginFrame(sb, 3, false);
+                UiCore.AppendHudTop(sb, theme, theme.HudTitle);
+                UiCore.AppendPanelRow(sb, theme,
+                    "  " + UiCore.Fg(theme.Accent) + UiCore.CH_SQ + " " +
+                    UiCore.Bold() + UiCore.Fg(UiCore.TEXT_PRIMARY) + "УПРАВЛЕНИЕ FSO (DisableFullscreenOptimizations)" + UiCore.Normal());
+                UiCore.AppendHudBottom(sb, theme, "0 / Esc", "Назад", theme.Name);
+                sb.Append(UiCore.CanvasEol());
+
+                List<string> fRows = new List<string>();
+                if (running.Count == 0)
                 {
-                    RunningGameTarget t = running[i];
-                    string idxStr = string.Format("[{0}]", t.Index);
-                    string stStr;
-                    Rgb stCol;
-                    string pathDisp;
-
-                    if (t.PathAccessDenied)
-                    {
-                        stStr = "[НЕТ ДОСТУПА К ПУТИ]";
-                        stCol = UiCore.SEM_WARN;
-                        pathDisp = "Античит / нет прав (используй [P])";
-                    }
-                    else if (t.FsoDisabled)
-                    {
-                        stStr = "[FSO ОТКЛЮЧЁН]";
-                        stCol = UiCore.SEM_OK;
-                        pathDisp = t.ExePath;
-                    }
-                    else
-                    {
-                        stStr = "[СТАНДАРТ ОС]";
-                        stCol = UiCore.TEXT_SECONDARY;
-                        pathDisp = t.ExePath;
-                    }
-
-                    fRows.Add(
-                        "  " + UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(idxStr, 4) + UiCore.Normal() +
-                        " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(UiCore.TruncatePlain(t.ProcessName, 17), 17) +
-                        " " + UiCore.Bold() + UiCore.Fg(stCol) + PadFixed(UiCore.TruncatePlain(stStr, 20), 20) + UiCore.Normal() +
-                        " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(pathDisp, 35));
+                    fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Запущенных игр из games.txt сейчас не обнаружено.");
+                    fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) + "Можно выбрать [P] и указать полный путь к .exe вручную.");
                 }
-            }
-            UiCore.DrawStandaloneCard(sb, "ЗАПУЩЕННЫЕ ИГРЫ ИЗ СПИСКА (HKCU\\...\\AppCompatFlags\\Layers)", fRows, theme.Accent);
-            UiCore.FlushFrame(sb);
+                else
+                {
+                    fRows.Add("  " + UiCore.Fg(UiCore.TEXT_SECONDARY) +
+                        PadFixed("#", 4) + " " +
+                        PadFixed("Процесс", 17) + " " +
+                        PadFixed("Статус FSO", 20) + " " +
+                        "Путь (.exe)");
 
-            UiCore.WriteEmptyLine();
-            UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[P]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Указать полный путь к .exe вручную (переключить FSO)", UiCore.TEXT_PRIMARY, false);
-            UiCore.WriteLine("    [0] Назад в меню Watchdog", UiCore.TEXT_SECONDARY, false);
+                    for (int i = 0; i < running.Count; i++)
+                    {
+                        RunningGameTarget t = running[i];
+                        string idxStr = string.Format("[{0}]", t.Index);
+                        string stStr;
+                        Rgb stCol;
+                        string pathDisp;
 
-            string pText = (running.Count > 0)
-                ? string.Format("Номер [1-{0}] | P/\u041F/\u0417 \u2014 путь вручную | 0 / Esc \u2014 назад", running.Count)
-                : "P/\u041F/\u0417 \u2014 путь вручную | 0 / Esc \u2014 назад";
-            UiCore.WritePrompt(pText);
+                        if (t.PathAccessDenied)
+                        {
+                            stStr = "[НЕТ ДОСТУПА К ПУТИ]";
+                            stCol = UiCore.SEM_WARN;
+                            pathDisp = "Античит / нет прав (используй [P])";
+                        }
+                        else if (t.FsoDisabled)
+                        {
+                            stStr = "[FSO ОТКЛЮЧЁН]";
+                            stCol = UiCore.SEM_OK;
+                            pathDisp = t.ExePath;
+                        }
+                        else
+                        {
+                            stStr = "[СТАНДАРТ ОС]";
+                            stCol = UiCore.TEXT_SECONDARY;
+                            pathDisp = t.ExePath;
+                        }
 
-            bool escaped;
-            string raw = ReadLineOrEsc(out escaped);
-            if (escaped || raw == null) return;
-            string trim = raw.Trim();
-            if (trim == "0" || trim.Length == 0) return;
+                        fRows.Add(
+                            "  " + UiCore.Bold() + UiCore.Fg(theme.Accent) + PadFixed(idxStr, 4) + UiCore.Normal() +
+                            " " + UiCore.Fg(UiCore.TEXT_PRIMARY) + PadFixed(UiCore.TruncatePlain(t.ProcessName, 17), 17) +
+                            " " + UiCore.Bold() + UiCore.Fg(stCol) + PadFixed(UiCore.TruncatePlain(stStr, 20), 20) + UiCore.Normal() +
+                            " " + UiCore.Fg(UiCore.TEXT_SECONDARY) + UiCore.TruncatePlain(pathDisp, 35));
+                    }
+                }
+                UiCore.DrawStandaloneCard(sb, "ЗАПУЩЕННЫЕ ИГРЫ ИЗ СПИСКА (HKCU\\...\\AppCompatFlags\\Layers)", fRows, theme.Accent);
+                UiCore.FlushFrame(sb);
 
-            if (trim.Length == 1 && UiCore.NormalizeWatchdogFsoCommand(trim[0]) == 'p')
-            {
                 UiCore.WriteEmptyLine();
-                UiCore.WriteInlinePrompt("Полный путь к .exe (Esc \u2014 отмена): ");
-                bool pathEsc;
-                string pathRaw = ReadLineOrEsc(260, out pathEsc);
-                if (pathEsc || pathRaw == null) return;
-                string cleanPath = pathRaw.Trim().Trim('"').Trim();
-                if (cleanPath.Length == 0) return;
+                UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[P]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Указать полный путь к .exe вручную (переключить FSO)", UiCore.TEXT_PRIMARY, false);
+                UiCore.WriteLine("    [0] Назад в меню Watchdog", UiCore.TEXT_SECONDARY, false);
 
-                try
+                if (fsoStatus.Length > 0)
                 {
-                    cleanPath = Path.GetFullPath(cleanPath);
+                    UiCore.WriteLine("  " + UiCore.TruncatePlain(fsoStatus, 78), fsoStatusCol, false);
                 }
-                catch
+
+                string pText = (running.Count > 0)
+                    ? string.Format("Номер [1-{0}] | P/\u041F/\u0417 \u2014 путь вручную | 0 / Esc \u2014 назад", running.Count)
+                    : "P/\u041F/\u0417 \u2014 путь вручную | 0 / Esc \u2014 назад";
+                UiCore.WritePrompt(pText);
+
+                bool escaped;
+                string raw = ReadLineOrEsc(out escaped);
+                if (escaped || raw == null) return;
+                string trim = raw.Trim();
+                if (trim == "0") return;
+                if (trim.Length == 0)
                 {
-                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Некорректный формат пути к файлу.");
+                    fsoStatus = "";
+                    continue;
+                }
+
+                fsoStatus = "";
+                if (trim.Length == 1 && UiCore.NormalizeWatchdogFsoCommand(trim[0]) == 'p')
+                {
+                    UiCore.WriteEmptyLine();
+                    UiCore.WriteInlinePrompt("Полный путь к .exe | Esc \u2014 отмена");
+                    bool pathEsc;
+                    string pathRaw = ReadLineOrEsc(260, out pathEsc);
+                    if (pathEsc || pathRaw == null) continue;
+                    string cleanPath = pathRaw.Trim().Trim('"').Trim();
+                    if (cleanPath.Length == 0) continue;
+
+                    try
+                    {
+                        cleanPath = Path.GetFullPath(cleanPath);
+                    }
+                    catch
+                    {
+                        fsoStatus = "[ОШИБКА] Некорректный формат пути к файлу.";
+                        fsoStatusCol = UiCore.SEM_ERR;
+                        continue;
+                    }
+
+                    if (!IsValidFsoExeValueName(cleanPath))
+                    {
+                        fsoStatus = "[ОШИБКА] Укажи абсолютный путь вида C:\\...\\game.exe.";
+                        fsoStatusCol = UiCore.SEM_ERR;
+                        continue;
+                    }
+
+                    if (!File.Exists(cleanPath))
+                    {
+                        fsoStatus = "[НЕ НАЙДЕН] Файл не существует: " + UiCore.TruncatePlain(cleanPath, 44);
+                        fsoStatusCol = UiCore.SEM_WARN;
+                        continue;
+                    }
+
+                    ApplyFsoToggleForPath(cleanPath, resultRows);
                     return;
                 }
 
-                if (!IsValidFsoExeValueName(cleanPath))
+                int pick;
+                if (int.TryParse(trim, NumberStyles.Integer, CultureInfo.InvariantCulture, out pick) &&
+                    pick >= 1 && pick <= running.Count)
                 {
-                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Укажи абсолютный путь вида C:\\...\\game.exe.");
+                    RunningGameTarget target = running[pick - 1];
+                    if (target.PathAccessDenied)
+                    {
+                        fsoStatus = "[НЕТ ДОСТУПА К ПУТИ] " + target.ProcessName + ": античит/права блокируют MainModule (используй [P]).";
+                        fsoStatusCol = UiCore.SEM_WARN;
+                        continue;
+                    }
+                    ApplyFsoToggleForPath(target.ExePath, resultRows);
                     return;
                 }
 
-                if (!File.Exists(cleanPath))
-                {
-                    AddWatchdogResult(resultRows, UiCore.SEM_WARN, "[НЕ НАЙДЕН] Файл не существует: " + UiCore.TruncatePlain(cleanPath, 46));
-                    return;
-                }
-
-                ApplyFsoToggleForPath(cleanPath, resultRows);
-                return;
-            }
-
-            int pick;
-            if (int.TryParse(trim, NumberStyles.Integer, CultureInfo.InvariantCulture, out pick) &&
-                pick >= 1 && pick <= running.Count)
-            {
-                RunningGameTarget target = running[pick - 1];
-                if (target.PathAccessDenied)
-                {
-                    AddWatchdogResult(resultRows, UiCore.SEM_WARN,
-                        "[НЕТ ДОСТУПА К ПУТИ] " + target.ProcessName + ": античит/права блокируют MainModule (используй [P]).");
-                    return;
-                }
-                ApplyFsoToggleForPath(target.ExePath, resultRows);
+                fsoStatus = (running.Count > 0)
+                    ? string.Format("Неверный ввод. Доступно [1-{0}], P или 0 (Esc \u2014 назад).", running.Count)
+                    : "Неверный ввод. Доступно P или 0 (Esc \u2014 назад).";
+                fsoStatusCol = UiCore.SEM_ERR;
             }
         }
 
@@ -3398,6 +4051,7 @@ namespace DerrtyOptimizer
             }
 
             bool effectiveSkipCore0 = cfg.SkipCore0 && canSkipCore0 && skipCore0Mask != 0UL;
+            SessionLog.Info("WATCHDOG", string.Format("Старт живого наблюдения: игр={0}, ОбходЯдра0={1}", cfg.Games.Count, effectiveSkipCore0 ? "ВКЛ" : "ВЫКЛ"));
             IntPtr affinityPtr = (IntPtr.Size == 8)
                 ? new IntPtr(unchecked((long)skipCore0Mask))
                 : new IntPtr(unchecked((int)skipCore0Mask));
@@ -3533,6 +4187,7 @@ namespace DerrtyOptimizer
             }
             finally
             {
+                SessionLog.Info("WATCHDOG", "Остановка живого наблюдения");
                 if (cursorHidden) UiCore.ShowCursor();
                 UiCore.RestoreCanvasState();
             }
@@ -3627,7 +4282,6 @@ namespace DerrtyOptimizer
                 UiCore.FlushFrame(sb);
 
                 string c0ToggleTag = !canSkipCore0 ? "[НЕДОСТУПНО]" : (cfg.SkipCore0 ? "[ВКЛ]" : "[ВЫКЛ]");
-                UiCore.WriteEmptyLine();
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[1]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Запуск живого наблюдения Watchdog (High Priority + Affinity)", UiCore.TEXT_PRIMARY, false);
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[2]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Добавить игру (вручную .exe или из списка текущих процессов)", UiCore.TEXT_PRIMARY, false);
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(theme.Accent) + "[3]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Удалить игру из списка", UiCore.TEXT_PRIMARY, false);
@@ -3648,6 +4302,10 @@ namespace DerrtyOptimizer
                 if (ch == "0") return;
 
                 resultRows.Clear();
+                if (ch.Length == 0)
+                {
+                    continue;
+                }
                 if (ch == "1")
                 {
                     RunGameWatchdogLive(cfg, coreMasks, canSkipCore0, allCoresMask, skipCore0Mask);
@@ -3677,17 +4335,23 @@ namespace DerrtyOptimizer
                         {
                             AddWatchdogResult(resultRows, UiCore.SEM_OK,
                                 "[OK] Обход Ядра 0 (Affinity) " + UiCore.CH_ARROW + " " + (cfg.SkipCore0 ? "[ВКЛ]" : "[ВЫКЛ]"));
+                            SessionLog.Info("WATCHDOG", "Обход Ядра 0 (Affinity) -> " + (cfg.SkipCore0 ? "ВКЛ" : "ВЫКЛ"));
                         }
                         else
                         {
                             cfg.SkipCore0 = !cfg.SkipCore0;
                             AddWatchdogResult(resultRows, UiCore.SEM_ERR, "[ОШИБКА] Не удалось сохранить games.txt: " + sErr);
+                            SessionLog.Error("WATCHDOG", "Ошибка переключения Обход Ядра 0: " + sErr);
                         }
                     }
                 }
                 else if (ch == "5")
                 {
                     HandleWatchdogFsoMenu(cfg, resultRows);
+                }
+                else
+                {
+                    AddWatchdogResult(resultRows, UiCore.SEM_ERR, "Неверный ввод. Доступно [0-5] (Esc \u2014 назад).");
                 }
             }
         }
@@ -4282,7 +4946,7 @@ namespace DerrtyOptimizer
             resultRows.Add("  " + UiCore.Fg(color) + UiCore.TruncatePlain(plainText, 78));
         }
 
-        static void HandleMsiToggle(MsiDevice d, List<string> resultRows, ref bool rebootNote)
+        static OpOutcome HandleMsiToggle(MsiDevice d, List<string> resultRows, ref bool rebootNote)
         {
             RefreshMsiState(d);
 
@@ -4290,21 +4954,24 @@ namespace DerrtyOptimizer
             {
                 AddMsiResult(resultRows, UiCore.SEM_ERR,
                     "[ОШИБКА] " + d.Name + ": не удалось прочитать ветку MSI (ошибка доступа/чтения)");
-                return;
+                SessionLog.Error("MSI", "Переключение MSI (" + d.Name + "): ошибка чтения ветки");
+                return OpOutcome.Error;
             }
 
             if (!d.MsiBranchExists)
             {
                 AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
                     "[НЕТ ПОДД.] " + d.Name + ": контроллер/драйвер не поддерживает MSI — включение запрещено");
-                return;
+                SessionLog.Info("MSI", "Переключение MSI (" + d.Name + "): пропуск (нет поддержки)");
+                return OpOutcome.Skipped;
             }
 
             if (d.MsiValueUnsupported)
             {
                 AddMsiResult(resultRows, UiCore.SEM_ERR,
                     "[БЭКАП] " + d.Name + ": нестандартный тип или значение MSISupported — изменение отменено");
-                return;
+                SessionLog.Warn("MSI", "Переключение MSI (" + d.Name + "): нестандартный тип MSISupported");
+                return OpOutcome.Error;
             }
 
             int target = (d.HasMsiValue && d.MsiValue == 1) ? 0 : 1;
@@ -4313,11 +4980,12 @@ namespace DerrtyOptimizer
             {
                 UiCore.WriteEmptyLine();
                 UiCore.WriteLine("  [!] РИСК: \u00AB" + UiCore.TruncatePlain(d.Name, 50) + "\u00BB \u2014 контроллер хранения / USB xHCI.", UiCore.SEM_ERR, true);
-                UiCore.WriteLine("      Отключение MSI может вызвать отвал диска/USB или незагружаемую Windows.", UiCore.SEM_ERR, true);
+                UiCore.WriteLine("      Отключение MSI может нарушить работу диска/USB или загрузку Windows.", UiCore.SEM_ERR, true);
                 if (!UiCore.PromptConfirm("Всё равно отключить MSI?", false, true))
                 {
                     AddMsiResult(resultRows, UiCore.SEM_WARN, "Отменено: " + d.Name);
-                    return;
+                    SessionLog.Info("MSI", "Отключение MSI для критичного устройства отменено: " + d.Name);
+                    return OpOutcome.Skipped;
                 }
             }
 
@@ -4326,7 +4994,8 @@ namespace DerrtyOptimizer
             {
                 AddMsiResult(resultRows, UiCore.SEM_ERR,
                     "[БЭКАП] " + d.Name + ": " + bErr + " — изменение отменено");
-                return;
+                SessionLog.Error("MSI", "Ошибка бэкапа MSI (" + d.Name + "): " + bErr);
+                return OpOutcome.Error;
             }
 
             string wErr;
@@ -4335,22 +5004,30 @@ namespace DerrtyOptimizer
             {
                 AddMsiResult(resultRows, UiCore.SEM_OK,
                     d.Name + " " + UiCore.CH_ARROW + " " + (target == 1 ? "[ВКЛ]" : "[ВЫКЛ]"));
+                SessionLog.Info("MSI", "MSI " + d.Name + " -> " + (target == 1 ? "ВКЛ" : "ВЫКЛ"));
                 rebootNote = true;
+                return OpOutcome.Ok;
             }
             else if (rc == 1)
             {
                 AddMsiResult(resultRows, UiCore.SEM_WARN,
                     "[НЕТ ПРАВ] " + d.Name + ": ветка защищена (SYSTEM), изменение невозможно");
+                SessionLog.Warn("MSI", "MSI " + d.Name + ": ветка защищена (SYSTEM)");
+                return OpOutcome.Error;
             }
             else if (rc == 3)
             {
                 AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
                     "[НЕТ ПОДД.] " + d.Name + ": контроллер/драйвер не поддерживает MSI");
+                SessionLog.Info("MSI", "MSI " + d.Name + ": пропуск (нет поддержки)");
+                return OpOutcome.Skipped;
             }
             else
             {
                 AddMsiResult(resultRows, UiCore.SEM_ERR,
                     "[ОШИБКА] " + d.Name + ": " + wErr);
+                SessionLog.Error("MSI", "MSI " + d.Name + ": " + wErr);
+                return OpOutcome.Error;
             }
         }
 
@@ -4376,7 +5053,7 @@ namespace DerrtyOptimizer
             UiCore.WriteLine("  Приоритет прерываний: «" + UiCore.TruncatePlain(d.Name, 44) + "» (сейчас: " + PriorityText(d) + ")",
                 UiCore.CurrentTheme.Accent, true);
             UiCore.WriteLine("    [0] По умолчанию   [1] Низкий   [2] Обычный   [3] Высокий", UiCore.TEXT_PRIMARY, false);
-            UiCore.WriteInlinePrompt("Выбор [0-3], Esc — отмена: ");
+            UiCore.WriteInlinePrompt("Выбор [0-3] | Esc \u2014 отмена");
 
             bool pEsc;
             string pRaw = ReadLineOrEsc(out pEsc);
@@ -4419,22 +5096,26 @@ namespace DerrtyOptimizer
             {
                 AddMsiResult(resultRows, UiCore.SEM_OK,
                     d.Name + " " + UiCore.CH_ARROW + " приоритет: " + PriorityText(newPrio));
+                SessionLog.Info("MSI", "Приоритет " + d.Name + " -> " + PriorityText(newPrio));
                 rebootNote = true;
             }
             else if (rc == 1)
             {
                 AddMsiResult(resultRows, UiCore.SEM_WARN,
                     "[НЕТ ПРАВ] " + d.Name + ": ветка защищена (SYSTEM), изменение невозможно");
+                SessionLog.Warn("MSI", "Приоритет " + d.Name + ": ветка защищена (SYSTEM)");
             }
             else if (rc == 3)
             {
                 AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
                     "[НЕТ ПОДД.] " + d.Name + ": ветка Device Parameters отсутствует");
+                SessionLog.Info("MSI", "Приоритет " + d.Name + ": нет ветки Device Parameters");
             }
             else
             {
                 AddMsiResult(resultRows, UiCore.SEM_ERR,
                     "[ОШИБКА] " + d.Name + ": " + wErr);
+                SessionLog.Error("MSI", "Приоритет " + d.Name + ": " + wErr);
             }
         }
 
@@ -4570,7 +5251,7 @@ namespace DerrtyOptimizer
                         UiCore.WriteLine(line, UiCore.TEXT_PRIMARY, false);
                     }
                 }
-                UiCore.WriteInlinePrompt(string.Format("Выбор ядра [0-{0}], Esc \u2014 отмена: ", coreMasks.Count));
+                UiCore.WriteInlinePrompt(string.Format("Выбор ядра [0-{0}] | Esc \u2014 отмена", coreMasks.Count));
             }
             else
             {
@@ -4578,7 +5259,7 @@ namespace DerrtyOptimizer
                     ? "  [!] Автотопология для >64 потоков не поддерживается (доступен только [0] Авто)."
                     : "  [!] Топология физических ядер недоступна (доступен только [0] Авто).";
                 UiCore.WriteLine(noTopoMsg, UiCore.SEM_WARN, false);
-                UiCore.WriteInlinePrompt("Выбор [0], Esc \u2014 отмена: ");
+                UiCore.WriteInlinePrompt("Выбор [0] | Esc \u2014 отмена");
             }
 
             bool aEsc;
@@ -4624,17 +5305,20 @@ namespace DerrtyOptimizer
                 {
                     AddMsiResult(resultRows, UiCore.SEM_OK,
                         d.Name + " " + UiCore.CH_ARROW + " ядро: Авто");
+                    SessionLog.Info("MSI", "Affinity " + d.Name + " -> Авто");
                     rebootNote = true;
                 }
                 else if (rc0 == 1)
                 {
                     AddMsiResult(resultRows, UiCore.SEM_WARN,
                         "[НЕТ ПРАВ] " + d.Name + ": ветка защищена (SYSTEM), изменение невозможно");
+                    SessionLog.Warn("MSI", "Affinity " + d.Name + " (Авто): ветка защищена");
                 }
                 else
                 {
                     AddMsiResult(resultRows, UiCore.SEM_ERR,
                         "[ОШИБКА] " + d.Name + ": " + wErr0);
+                    SessionLog.Error("MSI", "Affinity " + d.Name + " (Авто): " + wErr0);
                 }
                 return;
             }
@@ -4701,22 +5385,26 @@ namespace DerrtyOptimizer
             {
                 AddMsiResult(resultRows, UiCore.SEM_OK,
                     string.Format("{0} {1} ядро: C{2} (CPU {3})", d.Name, UiCore.CH_ARROW, coreIdx, logicalCpu));
+                SessionLog.Info("MSI", string.Format("Affinity {0} -> C{1} (CPU {2})", d.Name, coreIdx, logicalCpu));
                 rebootNote = true;
             }
             else if (rc == 1)
             {
                 AddMsiResult(resultRows, UiCore.SEM_WARN,
                     "[НЕТ ПРАВ] " + d.Name + ": ветка защищена (SYSTEM), изменение невозможно");
+                SessionLog.Warn("MSI", "Affinity " + d.Name + ": ветка защищена");
             }
             else if (rc == 3)
             {
                 AddMsiResult(resultRows, UiCore.TEXT_SECONDARY,
                     "[НЕТ ПОДД.] " + d.Name + ": ветка Device Parameters отсутствует");
+                SessionLog.Info("MSI", "Affinity " + d.Name + ": нет ветки Device Parameters");
             }
             else
             {
                 AddMsiResult(resultRows, UiCore.SEM_ERR,
                     "[ОШИБКА] " + d.Name + ": " + wErr);
+                SessionLog.Error("MSI", "Affinity " + d.Name + ": " + wErr);
             }
         }
 
@@ -4845,7 +5533,10 @@ namespace DerrtyOptimizer
                 tips.Add(MakeTip("РИСК", ConsoleColor.Yellow, "NVMe/SATA/USB xHCI критичны: отключение MSI и привязка контроллеров хранения (или выбор Ядра 0) требуют подтверждения."));
                 DrawAdviceBox("СОВЕТ", tips);
 
-                UiCore.WritePrompt("MSI (1, 3) | p/\u043F/\u0437 N \u2014 приор. | a/\u0430/\u0444 N \u2014 ядро | 0 / Esc \u2014 назад");
+                string msiPrompt = (devices.Count > 0)
+                    ? string.Format("MSI [1-{0}] | p/\u043F/\u0437 N \u2014 приор. | a/\u0430/\u0444 N \u2014 ядро | 0 / Esc \u2014 назад", devices.Count)
+                    : "0 / Esc \u2014 назад";
+                UiCore.WritePrompt(msiPrompt);
                 bool escaped;
                 string rawInput = ReadLineOrEsc(out escaped);
                 if (escaped || rawInput == null)
@@ -4957,6 +5648,10 @@ namespace DerrtyOptimizer
                     continue;
                 }
 
+                int msiOk = 0;
+                int msiSkipped = invalidTokens.Count;
+                int msiErrors = 0;
+
                 if (invalidTokens.Count > 0)
                 {
                     AddMsiResult(resultRows, UiCore.SEM_WARN,
@@ -4965,7 +5660,18 @@ namespace DerrtyOptimizer
 
                 for (int i = 0; i < selectedIndices.Count; i++)
                 {
-                    HandleMsiToggle(devices[selectedIndices[i] - 1], resultRows, ref rebootNote);
+                    OpOutcome res = HandleMsiToggle(devices[selectedIndices[i] - 1], resultRows, ref rebootNote);
+                    if (res == OpOutcome.Ok) msiOk++;
+                    else if (res == OpOutcome.Skipped) msiSkipped++;
+                    else msiErrors++;
+                }
+
+                if (selectedIndices.Count > 1 || invalidTokens.Count > 0)
+                {
+                    resultRows.Add(UiCore.BuildOperationSummaryLine("Итог MSI", msiOk, msiSkipped, msiErrors));
+                    string msiBatchLog = string.Format("Пакетный MSI: успешно={0}, пропущено={1}, ошибок={2}", msiOk, msiSkipped, msiErrors);
+                    if (msiErrors > 0) SessionLog.Warn("MSI", msiBatchLog);
+                    else SessionLog.Info("MSI", msiBatchLog);
                 }
             }
         }
@@ -5085,6 +5791,7 @@ namespace DerrtyOptimizer
             {
                 UiCore.Bold() + UiCore.Fg(verdictRgb) + verdict + UiCore.Normal()
             }, verdictRgb);
+            SessionLog.Info("POWER", string.Format("Тест таймера: Avg={0:F2} мс, P95={1:F2} мс, Max={2:F2} мс, Jitter={3:F2} мс", avgMs, p95Ms, maxMs, jitterMs));
 
             List<AdviceItem> tips = new List<AdviceItem>();
             if (hasRes && curResMs >= 10.0)
@@ -5097,7 +5804,7 @@ namespace DerrtyOptimizer
             }
             else
             {
-                tips.Add(MakeTip("БЕЗ ПРАВОК ОС", ConsoleColor.Green, "Тест выполняется только на чтение и не меняет реестр или системный таймер (никаких фоновых костылей)."));
+                tips.Add(MakeTip("БЕЗ ПРАВОК ОС", ConsoleColor.Green, "Тест выполняется только на чтение и не меняет реестр или системный таймер (без фоновых служб и постоянных перехватов)."));
             }
             DrawAdviceBox("ПОЯСНЕНИЕ", tips);
 
@@ -5124,6 +5831,7 @@ namespace DerrtyOptimizer
             bool ok = NativeApi.PurgeStandbyList(out purgeErr);
             if (!ok)
             {
+                SessionLog.Error("POWER", "Ошибка очистки Standby List: " + purgeErr);
                 UiCore.WriteEmptyLine();
                 UiCore.WriteLine("  [ERR] Не удалось очистить Standby List: " + purgeErr, UiCore.SEM_ERR, true);
 
@@ -5142,6 +5850,7 @@ namespace DerrtyOptimizer
                 double freedMb = beforeMb - afterMb;
                 if (freedMb < 0.0) freedMb = 0.0;
 
+                SessionLog.Info("POWER", string.Format("Очистка Standby List: до={0:F1} МБ, после={1:F1} МБ, освобождено={2:F1} МБ", beforeMb, afterMb, freedMb));
                 UiCore.WriteLine(string.Format("  Standby List после очистки:  {0:F1} МБ", afterMb), UiCore.SEM_OK, false);
 
                 UiCore.DrawResultBox("ИТОГ ОЧИСТКИ STANDBY LIST", new string[]
@@ -5152,6 +5861,7 @@ namespace DerrtyOptimizer
             }
             else
             {
+                SessionLog.Info("POWER", "Очистка Standby List выполнена (счётчик объёма недоступен)");
                 string detail = (afterMb >= 0.0)
                     ? string.Format("Текущий объём Standby List: {0:F1} МБ", afterMb)
                     : "Счётчик объёма Standby List недоступен в текущей конфигурации ОС";
@@ -5172,6 +5882,9 @@ namespace DerrtyOptimizer
 
         static void MenuPowerAndTimer()
         {
+            string statusMsg = "";
+            Rgb statusRgb = UiCore.SEM_OK;
+
             while (true)
             {
                 UiCore.BeginScreen("ПИТАНИЕ, БУСТ ЦП, ТАЙМЕР И STANDBY LIST");
@@ -5204,7 +5917,7 @@ namespace DerrtyOptimizer
                 }
                 else
                 {
-                    tips.Add(MakeTip("БУСТ ЦП", ConsoleColor.Yellow, "При нагреве до 90-95 C пробуй [2] Умеренный или [3] Отключён (влияет только на работу от сети AC, бэкап создаётся автоматически)."));
+                    tips.Add(MakeTip("БУСТ ЦП", ConsoleColor.Yellow, "При сильном нагреве ЦП под нагрузкой пробуй [2] Умеренный или [3] Отключён (только от сети AC, с бэкапом)."));
                 }
                 tips.Add(MakeTip("ТАЙМЕР / ОЗУ", Accent, "[4] проверяет стабильность планировщика ОС (150 замеров, P95, джиттер). [5] очищает Standby List без изменения реестра."));
                 DrawAdviceBox("СОВЕТ", tips);
@@ -5218,14 +5931,25 @@ namespace DerrtyOptimizer
                 UiCore.WriteLine("    " + UiCore.Bold() + UiCore.Fg(UiCore.CurrentTheme.Accent) + "[5]" + UiCore.Normal() + UiCore.Fg(UiCore.TEXT_PRIMARY) + " Очистка кэшированной памяти (Standby List Purge)", UiCore.TEXT_PRIMARY, false);
                 UiCore.WriteLine("    [0] Назад в меню", UiCore.TEXT_SECONDARY, false);
 
+                if (statusMsg.Length > 0)
+                {
+                    UiCore.WriteLine("  " + statusMsg, statusRgb, false);
+                }
+
                 UiCore.WritePrompt("Выбор [0-5] | Esc \u2014 назад");
                 bool escaped;
                 string rawCh = ReadLineOrEsc(out escaped);
                 if (escaped || rawCh == null) return;
                 string ch = rawCh.Trim();
 
-                if (ch == "0" || ch == "") return;
+                if (ch == "0") return;
+                if (ch.Length == 0)
+                {
+                    statusMsg = "";
+                    continue;
+                }
 
+                statusMsg = "";
                 if (ch == "4")
                 {
                     RunTimerJitterTest();
@@ -5267,15 +5991,21 @@ namespace DerrtyOptimizer
                         {
                             CriticalWorkRunning = prevCritical;
                         }
-                        UiCore.WriteEmptyLine();
-                        UiCore.WriteLine("  Применено: " + BoostCodeToName(target) + "!", UiCore.SEM_OK, true);
+                        statusMsg = "Применено: " + BoostCodeToName(target) + ".";
+                        statusRgb = UiCore.SEM_OK;
+                        SessionLog.Info("POWER", "Буст ЦП (AC) -> " + BoostCodeToName(target));
                     }
                     catch (Exception ex)
                     {
-                        UiCore.WriteEmptyLine();
-                        UiCore.WriteLine("  Ошибка применения буста: " + ex.Message, UiCore.SEM_ERR, true);
+                        SessionLog.Error("POWER", "Ошибка изменения буста ЦП", ex);
+                        statusMsg = UiCore.TruncatePlain("Ошибка применения буста: " + ex.Message.Replace("\r", " ").Replace("\n", " "), 78);
+                        statusRgb = UiCore.SEM_ERR;
                     }
-                    Thread.Sleep(900);
+                }
+                else
+                {
+                    statusMsg = "Неверный ввод. Доступно [0-5] (Esc \u2014 назад).";
+                    statusRgb = UiCore.SEM_ERR;
                 }
             }
         }
