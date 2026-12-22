@@ -121,7 +121,7 @@ namespace DerrtyOptimizer
 
     static partial class UiCore
     {
-        private static readonly Regex AnsiRegex = new Regex("\u001b\\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);
+        private static readonly Regex AnsiRegex = new Regex("\u001b\\[\\??[0-9;]*[A-Za-z]", RegexOptions.Compiled);
 
         public const string RESET_ALL   = "\u001b[0m";
         public const string BOLD_SEQ    = "\u001b[1m";
@@ -420,7 +420,12 @@ namespace DerrtyOptimizer
             {
                 if (HasSavedStdInMode && SavedStdInHandle != IntPtr.Zero && SavedStdInHandle != new IntPtr(-1))
                 {
-                    SetConsoleMode(SavedStdInHandle, SavedStdInMode);
+                    uint restoreInMode = SavedStdInMode;
+                    if ((restoreInMode & ENABLE_QUICK_EDIT_MODE) != 0u)
+                    {
+                        restoreInMode |= ENABLE_EXTENDED_FLAGS;
+                    }
+                    SetConsoleMode(SavedStdInHandle, restoreInMode);
                 }
             }
             catch { }
@@ -519,9 +524,11 @@ namespace DerrtyOptimizer
         public static void ResetForExit()
         {
             ConsoleExiting = true;
+            bool wasTrueColor = TrueColorEnabled;
+            TrueColorEnabled = false;
             try
             {
-                if (TrueColorEnabled) Console.Write(WRAP_ON + CURSOR_SHOW + RESET_ALL + "\r\n");
+                if (wasTrueColor) Console.Write(WRAP_ON + CURSOR_SHOW + RESET_ALL + "\r\n");
                 Console.ResetColor();
             }
             catch { }
@@ -531,14 +538,16 @@ namespace DerrtyOptimizer
         public static void ShutdownConsole()
         {
             ConsoleExiting = true;
+            bool wasTrueColor = TrueColorEnabled;
+            TrueColorEnabled = false;
             try
             {
-                if (TrueColorEnabled)
+                if (wasTrueColor)
                 {
                     Console.Write(WRAP_ON + CURSOR_SHOW + RESET_ALL + "\u001b[2J\u001b[3J\u001b[H");
                 }
                 Console.ResetColor();
-                if (!TrueColorEnabled && !Console.IsOutputRedirected)
+                if (!wasTrueColor && !Console.IsOutputRedirected)
                 {
                     Console.Clear();
                 }
@@ -688,9 +697,19 @@ namespace DerrtyOptimizer
 
             while (i < n)
             {
+                if (vis >= targetVis && targetVis > 0)
+                {
+                    truncated = true;
+                    break;
+                }
+
                 if (text[i] == '\u001b' && i + 1 < n && text[i + 1] == '[')
                 {
                     int j = i + 2;
+                    if (j < n && text[j] == '?')
+                    {
+                        j++;
+                    }
                     while (j < n && ((text[j] >= '0' && text[j] <= '9') || text[j] == ';'))
                     {
                         j++;
@@ -698,11 +717,11 @@ namespace DerrtyOptimizer
                     if (j < n && ((text[j] >= 'A' && text[j] <= 'Z') || (text[j] >= 'a' && text[j] <= 'z')))
                     {
                         j++;
+                        sb.Append(text, i, j - i);
+                        hasAnsi = true;
+                        i = j;
+                        continue;
                     }
-                    sb.Append(text, i, j - i);
-                    hasAnsi = true;
-                    i = j;
-                    continue;
                 }
 
                 if (vis < targetVis)
@@ -1697,20 +1716,21 @@ namespace DerrtyOptimizer
             string rightTagText,
             bool highlightLeftKey)
         {
+            string safeKey = !string.IsNullOrEmpty(leftNavKey) ? TruncatePlain(leftNavKey, 24) : "";
             string safeLabel = leftNavLabel ?? "";
-            string safeRight = rightTagText ?? "";
+            string safeRight = !string.IsNullOrEmpty(rightTagText) ? TruncatePlain(rightTagText, 36) : "";
 
             // Правый бейдж: "[ " + right + " ]" + 3*BOX_H + BOX_BR => 8 + right.Length (или BOX_BR => 1)
             int rightVis = !string.IsNullOrEmpty(safeRight) ? (8 + safeRight.Length) : 1;
 
             int leftVis;
-            if (!string.IsNullOrEmpty(leftNavKey))
+            if (!string.IsNullOrEmpty(safeKey))
             {
                 // BOX_BL + 2*BOX_H + "[ " + key + " ] " + label + " " => 9 + key.Length + label.Length
-                int maxLabel = OUTER_WIDTH - rightVis - 1 - (9 + leftNavKey.Length);
+                int maxLabel = OUTER_WIDTH - rightVis - 1 - (9 + safeKey.Length);
                 if (maxLabel < 0) maxLabel = 0;
                 safeLabel = TruncatePlain(safeLabel, maxLabel);
-                leftVis = 9 + leftNavKey.Length + safeLabel.Length;
+                leftVis = 9 + safeKey.Length + safeLabel.Length;
             }
             else if (!string.IsNullOrEmpty(safeLabel))
             {
@@ -1735,7 +1755,7 @@ namespace DerrtyOptimizer
             AppendFg(sb, FRAME_CORNER);
             sb.Append(BOX_BL);
 
-            if (!string.IsNullOrEmpty(leftNavKey))
+            if (!string.IsNullOrEmpty(safeKey))
             {
                 AppendFg(sb, FRAME_DARK);
                 sb.Append(BOX_H);
@@ -1748,7 +1768,7 @@ namespace DerrtyOptimizer
                     sb.Append("[ ");
                     sb.Append(Bold());
                     AppendFg(sb, theme.Highlight);
-                    sb.Append(leftNavKey);
+                    sb.Append(safeKey);
                     sb.Append(Normal());
                     AppendFg(sb, theme.AccentLight);
                     sb.Append(" ] ");
@@ -1765,7 +1785,7 @@ namespace DerrtyOptimizer
                     sb.Append("[ ");
                     sb.Append(Bold());
                     AppendFg(sb, theme.AccentLight);
-                    sb.Append(leftNavKey);
+                    sb.Append(safeKey);
                     sb.Append(Normal());
                     AppendFg(sb, FRAME_DARK);
                     sb.Append(" ] ");
@@ -2111,36 +2131,47 @@ namespace DerrtyOptimizer
             char h  = active ? BOX_H  : TH_H;
             char tr = active ? BOX_TR : TH_TR;
 
-            string head;
-            if (!string.IsNullOrEmpty(titlePrefix))
-            {
-                Rgb keyCol = active ? theme.Highlight : theme.AccentLight;
-                head =
-                    Fg(borderCol) + tl + h + h +
-                    "[ " + Bold() + Fg(keyCol) + titlePrefix + Normal() + Fg(borderCol) + " ] " +
-                    Bold() + Fg(TEXT_PRIMARY) + titleText + Normal() + " ";
-            }
-            else
-            {
-                head =
-                    Fg(borderCol) + tl + h + h +
-                    "[" + Bold() + Fg(theme.AccentLight) + " " + titleText + " " + Normal() + Fg(borderCol) + "]";
-            }
-
+            string safeRight = !string.IsNullOrEmpty(rightTag) ? TruncatePlain(rightTag, 24) : "";
             string tail;
-            if (!string.IsNullOrEmpty(rightTag))
+            int tailVis;
+            if (!string.IsNullOrEmpty(safeRight))
             {
                 tail =
                     Fg(borderCol) + "[" +
-                    Fg(TEXT_SECONDARY) + " " + rightTag + " " +
+                    Fg(TEXT_SECONDARY) + " " + safeRight + " " +
                     Fg(borderCol) + "]" + h + h + tr;
+                tailVis = 7 + safeRight.Length;
             }
             else
             {
                 tail = Fg(borderCol) + tr.ToString();
+                tailVis = 1;
             }
 
-            int fill = CARD_WIDE - VisibleLength(head) - VisibleLength(tail);
+            string head;
+            if (!string.IsNullOrEmpty(titlePrefix))
+            {
+                string safePrefix = TruncatePlain(titlePrefix, 10);
+                int maxTitle = CARD_WIDE - tailVis - 1 - (9 + safePrefix.Length);
+                if (maxTitle < 0) maxTitle = 0;
+                string safeTitle = TruncatePlain(titleText ?? "", maxTitle);
+                Rgb keyCol = active ? theme.Highlight : theme.AccentLight;
+                head =
+                    Fg(borderCol) + tl + h + h +
+                    "[ " + Bold() + Fg(keyCol) + safePrefix + Normal() + Fg(borderCol) + " ] " +
+                    Bold() + Fg(TEXT_PRIMARY) + safeTitle + Normal() + " ";
+            }
+            else
+            {
+                int maxTitle = CARD_WIDE - tailVis - 1 - 7;
+                if (maxTitle < 0) maxTitle = 0;
+                string safeTitle = TruncatePlain(titleText ?? "", maxTitle);
+                head =
+                    Fg(borderCol) + tl + h + h +
+                    "[" + Bold() + Fg(theme.AccentLight) + " " + safeTitle + " " + Normal() + Fg(borderCol) + "]";
+            }
+
+            int fill = CARD_WIDE - VisibleLength(head) - tailVis;
             if (fill < 1) fill = 1;
 
             // 1-я строка карточки (без CardShadow справа): 2 (Panel) + 78 (Card) + 2 (Panel) = 82
@@ -2223,25 +2254,34 @@ namespace DerrtyOptimizer
             char h  = active ? BOX_H  : TH_H;
             char tr = active ? BOX_TR : TH_TR;
 
-            string leftPart =
-                Fg(borderCol) + tl + h + h +
-                "[ " + Bold() + Fg(keyCol) + numKey + Normal() + Fg(borderCol) + " ] " +
-                Bold() + Fg(TEXT_PRIMARY) + label + Normal() + " ";
-
+            string safeBadge = !string.IsNullOrEmpty(badge) ? TruncatePlain(badge, 12) : "";
             string rightPart;
-            if (!string.IsNullOrEmpty(badge))
+            int rightVis;
+            if (!string.IsNullOrEmpty(safeBadge))
             {
                 Rgb badgeTextCol = active ? theme.Highlight : theme.AccentLight;
                 rightPart =
-                    Fg(borderCol) + "[ " + Bold() + Fg(badgeTextCol) + badge + Normal() + Fg(borderCol) + " ]" +
+                    Fg(borderCol) + "[ " + Bold() + Fg(badgeTextCol) + safeBadge + Normal() + Fg(borderCol) + " ]" +
                     h + h + tr;
+                rightVis = 7 + safeBadge.Length;
             }
             else
             {
                 rightPart = Fg(borderCol) + tr.ToString();
+                rightVis = 1;
             }
 
-            int fill = CARD_HALF - VisibleLength(leftPart) - VisibleLength(rightPart);
+            string safeKey = TruncatePlain(numKey ?? "", 4);
+            int maxLabel = CARD_HALF - rightVis - 1 - (9 + safeKey.Length);
+            if (maxLabel < 0) maxLabel = 0;
+            string safeLabel = TruncatePlain(label ?? "", maxLabel);
+
+            string leftPart =
+                Fg(borderCol) + tl + h + h +
+                "[ " + Bold() + Fg(keyCol) + safeKey + Normal() + Fg(borderCol) + " ] " +
+                Bold() + Fg(TEXT_PRIMARY) + safeLabel + Normal() + " ";
+
+            int fill = CARD_HALF - VisibleLength(leftPart) - rightVis;
             if (fill < 1) fill = 1;
 
             return Bg(bgCol) + leftPart + Fg(borderCol) + new string(h, fill) + rightPart;
@@ -2361,8 +2401,9 @@ namespace DerrtyOptimizer
             StringBuilder sb = new StringBuilder(1024);
             sb.Append(CanvasEol());
 
+            string safeTitle = TruncatePlain(title ?? "", OUTER_WIDTH - 11);
             string topLeft = Fg(borderRgb) + BOX_TL + BOX_H + BOX_H + "[" +
-                Fg(TEXT_PRIMARY) + Bold() + " " + CH_SQ + " " + title + " " + Normal() +
+                Fg(TEXT_PRIMARY) + Bold() + " " + CH_SQ + " " + safeTitle + " " + Normal() +
                 Fg(borderRgb) + "]";
             int fill = OUTER_WIDTH - VisibleLength(topLeft) - 1;
             if (fill < 1) fill = 1;
@@ -2399,8 +2440,9 @@ namespace DerrtyOptimizer
         public static void DrawStandaloneCard(StringBuilder sb, string title, List<string> rows, Rgb accentRgb)
         {
             UiTheme theme = CurrentTheme;
+            string safeTitle = TruncatePlain(title ?? "", OUTER_WIDTH - 11);
             string topLeft = Fg(CARD_BEVEL_LIGHT) + TH_TL + TH_H + TH_H + "[" +
-                Fg(accentRgb) + Bold() + " " + CH_SQ + " " + title + " " + Normal() +
+                Fg(accentRgb) + Bold() + " " + CH_SQ + " " + safeTitle + " " + Normal() +
                 Fg(CARD_BEVEL_LIGHT) + "]";
             int fill = OUTER_WIDTH - VisibleLength(topLeft) - 1;
             if (fill < 1) fill = 1;
@@ -2555,10 +2597,13 @@ namespace DerrtyOptimizer
         static void DrawProgressBar(int current, int total, string label)
         {
             int barWidth = 30;
-            int filled = (int)Math.Round(((double)current / total) * barWidth);
+            double ratio = (total > 0) ? ((double)current / (double)total) : 0.0;
+            if (double.IsNaN(ratio) || double.IsInfinity(ratio) || ratio < 0.0) ratio = 0.0;
+            if (ratio > 1.0) ratio = 1.0;
+            int filled = (int)Math.Round(ratio * barWidth);
             if (filled < 0) filled = 0;
             if (filled > barWidth) filled = barWidth;
-            int pct = (int)Math.Round(((double)current / total) * 100.0);
+            int pct = (int)Math.Round(ratio * 100.0);
             string pad = UiCore.LeftMargin();
 
             string safeLabel = PadFixed(UiCore.TruncatePlain(label, 42), 42);

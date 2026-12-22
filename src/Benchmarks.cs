@@ -82,6 +82,7 @@ namespace DerrtyOptimizer
 
                 UiCore.WriteLine("  Этап 2/2: Загрузка (4 потока, 8 сек, 1-я сек разгона не учитывается)...", UiCore.TEXT_PRIMARY, false);
 
+                try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
                 if (ServicePointManager.DefaultConnectionLimit < 8)
                 {
                     ServicePointManager.DefaultConnectionLimit = 8;
@@ -151,7 +152,7 @@ namespace DerrtyOptimizer
 
                     string workerUrl = resolvedUri.AbsoluteUri;
                     Thread[] workers = new Thread[streamCount];
-                    int started = 0;
+                    bool[] workerStarted = new bool[streamCount];
 
                     using (System.Threading.Timer watchdog = new System.Threading.Timer(delegate(object state)
                     {
@@ -233,7 +234,7 @@ namespace DerrtyOptimizer
                             {
                                 workers[w].Start();
                                 if (w == 0) resp0 = null;
-                                started++;
+                                workerStarted[w] = true;
                             }
                             catch
                             {
@@ -323,9 +324,12 @@ namespace DerrtyOptimizer
                             Thread.Sleep(100);
                         }
 
-                        for (int w = 0; w < started; w++)
+                        for (int w = 0; w < streamCount; w++)
                         {
-                            try { workers[w].Join(3000); } catch { }
+                            if (workerStarted[w])
+                            {
+                                try { workers[w].Join(3000); } catch { }
+                            }
                         }
 
                         if (BenchCancelled) break;
@@ -460,6 +464,7 @@ namespace DerrtyOptimizer
             UiCore.BeginScreen("ТЕСТ ПРОЦЕССОРА (SINGLE-CORE И MULTI-CORE)");
 
             int threads = Environment.ProcessorCount;
+            if (threads < 1) threads = 1;
             UiCore.WriteLine(string.Format("  Обнаружено логических потоков: {0}", threads), UiCore.TEXT_PRIMARY, false);
             UiCore.WriteEmptyLine();
 
@@ -530,7 +535,7 @@ namespace DerrtyOptimizer
             long[] counts = new long[threadCount * 8];
             double[] sinks = new double[threadCount * 8];
             Thread[] workers = new Thread[threadCount];
-            int started = 0;
+            bool[] workerStarted = new bool[threadCount];
 
             using (CountdownEvent ready = new CountdownEvent(threadCount))
             using (ManualResetEvent startEvent = new ManualResetEvent(false))
@@ -571,7 +576,7 @@ namespace DerrtyOptimizer
                     try
                     {
                         workers[t].Start();
-                        started++;
+                        workerStarted[t] = true;
                     }
                     catch
                     {
@@ -581,9 +586,12 @@ namespace DerrtyOptimizer
 
                 ready.Wait();
                 startEvent.Set();
-                for (int t = 0; t < started; t++)
+                for (int t = 0; t < threadCount; t++)
                 {
-                    try { workers[t].Join(); } catch { }
+                    if (workerStarted[t])
+                    {
+                        try { workers[t].Join(); } catch { }
+                    }
                 }
             }
 
@@ -863,16 +871,14 @@ namespace DerrtyOptimizer
                     {
                         using (mo)
                         {
-                            if (mo["Capacity"] == null) continue;
-                            long cap = Convert.ToInt64(mo["Capacity"]);
-                            if (cap <= 0) continue;
+                            long cap = ReadWmiPositiveBytes(mo["Capacity"]);
+                            if (cap <= 0L) continue;
                             dimmCount++;
                             if (firstCap < 0) firstCap = cap;
                             else if (cap != firstCap) allEqualSize = false;
 
-                            int clk = 0;
-                            if (mo["ConfiguredClockSpeed"] != null) clk = Convert.ToInt32(mo["ConfiguredClockSpeed"]);
-                            if (clk <= 0 && mo["Speed"] != null) clk = Convert.ToInt32(mo["Speed"]);
+                            int clk = ReadWmiPositiveInt(mo["ConfiguredClockSpeed"], 32767);
+                            if (clk <= 0) clk = ReadWmiPositiveInt(mo["Speed"], 32767);
                             if (clk > speedMhz) speedMhz = clk;
                         }
                     }
@@ -912,8 +918,8 @@ namespace DerrtyOptimizer
             elapsedSec = 0.001;
             int chunk = (totalCount / threads) & ~3;
             Thread[] workers = new Thread[threads];
+            bool[] workerStarted = new bool[threads];
             Exception workerErr = null;
-            int started = 0;
 
             using (CountdownEvent ready = new CountdownEvent(threads))
             using (ManualResetEvent startEvent = new ManualResetEvent(false))
@@ -936,7 +942,7 @@ namespace DerrtyOptimizer
                     try
                     {
                         workers[t].Start();
-                        started++;
+                        workerStarted[t] = true;
                     }
                     catch (Exception ex)
                     {
@@ -953,9 +959,12 @@ namespace DerrtyOptimizer
                 sw.Stop();
                 elapsedSec = Math.Max(0.0001, sw.Elapsed.TotalSeconds);
 
-                for (int t = 0; t < started; t++)
+                for (int t = 0; t < threads; t++)
                 {
-                    try { workers[t].Join(); } catch { }
+                    if (workerStarted[t])
+                    {
+                        try { workers[t].Join(); } catch { }
+                    }
                 }
             }
             return workerErr;
@@ -1203,9 +1212,9 @@ namespace DerrtyOptimizer
                             GpuAdapterInfo info = new GpuAdapterInfo();
                             info.Name = (mo["Name"] ?? "?").ToString().Trim();
                             info.DriverVersion = (mo["DriverVersion"] ?? "?").ToString().Trim();
-                            info.Width = mo["CurrentHorizontalResolution"] != null ? Convert.ToInt32(mo["CurrentHorizontalResolution"]) : 0;
-                            info.Height = mo["CurrentVerticalResolution"] != null ? Convert.ToInt32(mo["CurrentVerticalResolution"]) : 0;
-                            info.RefreshRate = mo["CurrentRefreshRate"] != null ? Convert.ToInt32(mo["CurrentRefreshRate"]) : 0;
+                            info.Width = ReadWmiPositiveInt(mo["CurrentHorizontalResolution"], 100000);
+                            info.Height = ReadWmiPositiveInt(mo["CurrentVerticalResolution"], 100000);
+                            info.RefreshRate = ReadWmiPositiveInt(mo["CurrentRefreshRate"], 2000);
                             info.IsPci = isPci;
                             adapters.Add(info);
                         }
@@ -1242,7 +1251,8 @@ namespace DerrtyOptimizer
                     int maxTemp = 0;
                     for (int i = 1; i <= 5 && !BenchCancelled; i++)
                     {
-                        string raw = RunCmd(nvSmi, "--query-gpu=index,temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.gr,clocks.mem,power.draw,fan.speed --format=csv,noheader,nounits").Trim();
+                        int nvCode;
+                        string raw = RunCmdEx(nvSmi, "--query-gpu=index,temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.gr,clocks.mem,power.draw,fan.speed --format=csv,noheader,nounits", 5000, out nvCode).Trim();
                         string[] lines = raw.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                         bool multiGpu = (lines.Length > 1);
 
@@ -1254,7 +1264,9 @@ namespace DerrtyOptimizer
                             string idxLabel = multiGpu ? string.Format("{0}.{1}", i, p[0].Trim()) : i.ToString(CultureInfo.InvariantCulture);
 
                             int tVal = 0;
-                            bool hasTemp = !IsNvMissing(p[1]) && int.TryParse(p[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out tVal);
+                            bool hasTemp = !IsNvMissing(p[1]) &&
+                                           int.TryParse(p[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out tVal) &&
+                                           tVal >= 0;
                             if (hasTemp && tVal > maxTemp) maxTemp = tVal;
 
                             string tempStr = hasTemp ? string.Format("{0,3} C", tVal) : "  Н/Д";

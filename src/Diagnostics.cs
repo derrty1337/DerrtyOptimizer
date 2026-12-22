@@ -24,15 +24,91 @@ namespace DerrtyOptimizer
         public bool HasWear;
         public int Wear;
         public bool HasHours;
-        public long Hours;
+        public ulong Hours;
         public bool HasReadErr;
-        public long ReadErr;
+        public ulong ReadErr;
         public bool HasWriteErr;
-        public long WriteErr;
+        public ulong WriteErr;
     }
 
     partial class Program
     {
+        internal static int ReadWmiPositiveInt(object raw, int maxAllowed)
+        {
+            if (raw == null || maxAllowed <= 0) return 0;
+            try
+            {
+                if (raw is uint)
+                {
+                    uint u = (uint)raw;
+                    if (u == 0u || u == uint.MaxValue || u > (uint)maxAllowed) return 0;
+                    return (int)u;
+                }
+                if (raw is ulong)
+                {
+                    ulong ul = (ulong)raw;
+                    if (ul == 0UL || ul == ulong.MaxValue || ul > (ulong)maxAllowed) return 0;
+                    return (int)ul;
+                }
+                string str = raw as string;
+                if (str != null)
+                {
+                    string s = str.Trim();
+                    if (s.Length == 0 || s[0] == '-') return 0;
+                    ulong parsedUl;
+                    if (!ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedUl))
+                        return 0;
+                    if (parsedUl == 0UL || parsedUl == uint.MaxValue || parsedUl == ulong.MaxValue || parsedUl > (ulong)maxAllowed)
+                        return 0;
+                    return (int)parsedUl;
+                }
+                long v = Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+                if (v <= 0L || v > (long)maxAllowed) return 0;
+                return (int)v;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        internal static long ReadWmiPositiveBytes(object raw)
+        {
+            if (raw == null) return 0L;
+            try
+            {
+                if (raw is ulong)
+                {
+                    ulong ul = (ulong)raw;
+                    if (ul == 0UL || ul == ulong.MaxValue || ul > (ulong)long.MaxValue) return 0L;
+                    return (long)ul;
+                }
+                if (raw is uint)
+                {
+                    uint u = (uint)raw;
+                    if (u == 0u || u == uint.MaxValue) return 0L;
+                    return (long)u;
+                }
+                string str = raw as string;
+                if (str != null)
+                {
+                    string s = str.Trim();
+                    if (s.Length == 0 || s[0] == '-') return 0L;
+                    ulong parsedUl;
+                    if (!ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedUl))
+                        return 0L;
+                    if (parsedUl == 0UL || parsedUl == ulong.MaxValue || parsedUl > (ulong)long.MaxValue)
+                        return 0L;
+                    return (long)parsedUl;
+                }
+                long v = Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+                return (v > 0L) ? v : 0L;
+            }
+            catch
+            {
+                return 0L;
+            }
+        }
         static string GetWindowsShortLabel()
         {
             string ver = GetRegStr(RegistryHive.LocalMachine, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion", "");
@@ -114,8 +190,12 @@ namespace DerrtyOptimizer
                         {
                             using (mo)
                             {
-                                double gb = Math.Round(Convert.ToDouble(mo["TotalVisibleMemorySize"]) / 1048576.0);
-                                ram = gb.ToString("F0") + " ГБ";
+                                long visKb = ReadWmiPositiveBytes(mo["TotalVisibleMemorySize"]);
+                                if (visKb > 0L)
+                                {
+                                    double gb = Math.Round(visKb / 1048576.0);
+                                    if (gb > 0.0) ram = gb.ToString("F0") + " ГБ";
+                                }
                                 break;
                             }
                         }
@@ -326,12 +406,14 @@ namespace DerrtyOptimizer
             return true;
         }
 
-        static bool TryParseSmartLong(string raw, out long val)
+        static bool TryParseSmartUlong(string raw, out ulong val)
         {
-            val = 0L;
+            val = 0UL;
             if (IsSmartMetricMissing(raw)) return false;
-            long parsed;
-            if (!long.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) || parsed < 0L)
+            string s = raw.Trim();
+            if (s.Length == 0 || s[0] == '-') return false;
+            ulong parsed;
+            if (!ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
                 return false;
             val = parsed;
             return true;
@@ -345,7 +427,7 @@ namespace DerrtyOptimizer
                 "{ [long]$n = 0; if ([long]::TryParse([string]$_.DeviceId, [ref]$n)) { 0 } else { 1 } }, " +
                 "{ [long]$n = 0; if ([long]::TryParse([string]$_.DeviceId, [ref]$n)) { $n } else { 0L } }, " +
                 "{ [string]$_.DeviceId } | ForEach-Object { " +
-                "$r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; " +
+                "$r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue | Select-Object -First 1; " +
                 "$id = ([string]$_.DeviceId) -replace '[\\r\\n\\|]', ' '; " +
                 "$fn = ([string]$_.FriendlyName) -replace '[\\r\\n\\|]', ' '; " +
                 "$mt = ([string]$_.MediaType) -replace '[\\r\\n\\|]', ' '; " +
@@ -388,16 +470,16 @@ namespace DerrtyOptimizer
                 d.HasWear = TryParseSmartInt(parts[6], out wVal);
                 d.Wear = wVal;
 
-                long hVal;
-                d.HasHours = TryParseSmartLong(parts[7], out hVal);
+                ulong hVal;
+                d.HasHours = TryParseSmartUlong(parts[7], out hVal);
                 d.Hours = hVal;
 
-                long rVal;
-                d.HasReadErr = TryParseSmartLong(parts[8], out rVal);
+                ulong rVal;
+                d.HasReadErr = TryParseSmartUlong(parts[8], out rVal);
                 d.ReadErr = rVal;
 
-                long wrVal;
-                d.HasWriteErr = TryParseSmartLong(parts[9], out wrVal);
+                ulong wrVal;
+                d.HasWriteErr = TryParseSmartUlong(parts[9], out wrVal);
                 d.WriteErr = wrVal;
 
                 list.Add(d);
@@ -416,7 +498,7 @@ namespace DerrtyOptimizer
             {
                 try
                 {
-                    if (d.IsReady && d.DriveType == DriveType.Fixed)
+                    if (d.IsReady && d.DriveType == DriveType.Fixed && d.TotalSize > 0L)
                     {
                         double totalGb = d.TotalSize / 1073741824.0;
                         double freeGb = d.AvailableFreeSpace / 1073741824.0;
@@ -522,8 +604,8 @@ namespace DerrtyOptimizer
                 string hoursDisp = d.HasHours ? d.Hours.ToString(CultureInfo.InvariantCulture) : "-";
                 Rgb hoursCol = d.HasHours ? UiCore.TEXT_PRIMARY : UiCore.TEXT_SECONDARY;
 
-                bool badRead = d.HasReadErr && d.ReadErr > 0L;
-                bool badWrite = d.HasWriteErr && d.WriteErr > 0L;
+                bool badRead = d.HasReadErr && d.ReadErr > 0UL;
+                bool badWrite = d.HasWriteErr && d.WriteErr > 0UL;
                 string rStr = d.HasReadErr ? d.ReadErr.ToString(CultureInfo.InvariantCulture) : "-";
                 string wStr = d.HasWriteErr ? d.WriteErr.ToString(CultureInfo.InvariantCulture) : "-";
                 string rwDisp = rStr + "/" + wStr;
@@ -694,9 +776,9 @@ namespace DerrtyOptimizer
                         {
                             using (mo)
                             {
-                                int w = mo["CurrentHorizontalResolution"] != null ? Convert.ToInt32(mo["CurrentHorizontalResolution"]) : 0;
-                                int h = mo["CurrentVerticalResolution"] != null ? Convert.ToInt32(mo["CurrentVerticalResolution"]) : 0;
-                                int hz = mo["CurrentRefreshRate"] != null ? Convert.ToInt32(mo["CurrentRefreshRate"]) : 0;
+                                int w = ReadWmiPositiveInt(mo["CurrentHorizontalResolution"], 100000);
+                                int h = ReadWmiPositiveInt(mo["CurrentVerticalResolution"], 100000);
+                                int hz = ReadWmiPositiveInt(mo["CurrentRefreshRate"], 2000);
                                 if (hz > maxHz) maxHz = hz;
                                 string modeTxt = (w > 0 && h > 0 && hz > 0) ? string.Format("{0}x{1} @ {2} Hz", w, h, hz) : "Экран не подключён";
                                 UiCore.WriteLine(UiCore.TruncatePlain(string.Format("  Видеокарта:   {0}", mo["Name"]), 80), UiCore.TEXT_PRIMARY, false);
@@ -723,6 +805,7 @@ namespace DerrtyOptimizer
                                 if (TryParseDmtf(mo["LastBootUpTime"], out boot))
                                 {
                                     TimeSpan up = DateTime.Now - boot;
+                                    if (up < TimeSpan.Zero) up = TimeSpan.Zero;
                                     uptimeDays = up.TotalDays;
                                     UiCore.WriteLine(string.Format("  Аптайм ОС:    {0} дн. {1} ч. {2} мин.", up.Days, up.Hours, up.Minutes), UiCore.TEXT_PRIMARY, false);
                                 }
@@ -848,6 +931,7 @@ namespace DerrtyOptimizer
                             if (TryParseDmtf(mo["LastBootUpTime"], out boot))
                             {
                                 TimeSpan up = DateTime.Now - boot;
+                                if (up < TimeSpan.Zero) up = TimeSpan.Zero;
                                 sb.AppendLine(string.Format("Последняя загр.:  {0:yyyy-MM-dd HH:mm:ss} (Аптайм: {1} дн. {2} ч. {3} мин.)", boot, up.Days, up.Hours, up.Minutes));
                             }
                             DateTime inst;
@@ -926,11 +1010,14 @@ namespace DerrtyOptimizer
                     {
                         using (mo)
                         {
-                            double gb = Convert.ToDouble(mo["Capacity"]) / 1073741824.0;
-                            object clk = mo["ConfiguredClockSpeed"] ?? mo["Speed"];
+                            long capBytes = ReadWmiPositiveBytes(mo["Capacity"]);
+                            double gb = capBytes / 1073741824.0;
+                            int clkMhz = ReadWmiPositiveInt(mo["ConfiguredClockSpeed"], 32767);
+                            if (clkMhz <= 0) clkMhz = ReadWmiPositiveInt(mo["Speed"], 32767);
+                            string clkDisp = (clkMhz > 0) ? clkMhz.ToString(CultureInfo.InvariantCulture) : "?";
                             string mfg = (mo["Manufacturer"] ?? "?").ToString().Trim();
                             string pn  = (mo["PartNumber"] ?? "?").ToString().Trim();
-                            sb.AppendLine(string.Format("  [{0}] {1:F0} ГБ | {2} MHz | {3} | PN: {4} | Volt(mV): {5}", mo["DeviceLocator"], gb, clk, mfg, pn, mo["ConfiguredVoltage"]));
+                            sb.AppendLine(string.Format("  [{0}] {1:F0} ГБ | {2} MHz | {3} | PN: {4} | Volt(mV): {5}", mo["DeviceLocator"], gb, clkDisp, mfg, pn, mo["ConfiguredVoltage"]));
                         }
                     }
                 }
@@ -978,7 +1065,7 @@ namespace DerrtyOptimizer
             {
                 try
                 {
-                    if (d.IsReady && d.DriveType == DriveType.Fixed)
+                    if (d.IsReady && d.DriveType == DriveType.Fixed && d.TotalSize > 0L)
                     {
                         double tot = d.TotalSize / 1073741824.0;
                         double fre = d.AvailableFreeSpace / 1073741824.0;
@@ -1097,7 +1184,7 @@ namespace DerrtyOptimizer
                 {
                     if (nic.OperationalStatus == OperationalStatus.Up && nic.NetworkInterfaceType != NetworkInterfaceType.Loopback)
                     {
-                        sb.AppendLine(string.Format("  Адаптер: {0} ({1}) | Скорость: {2} Мбит/с", nic.Name, nic.Description, nic.Speed / 1000000));
+                        sb.AppendLine(string.Format("  Адаптер: {0} ({1}) | Скорость: {2}", nic.Name, nic.Description, FormatLinkSpeed(nic.Speed)));
                     }
                 }
             }

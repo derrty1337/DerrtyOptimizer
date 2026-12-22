@@ -273,6 +273,12 @@ namespace DerrtyOptimizer
                 }
                 else
                 {
+                    try
+                    {
+                        SessionLog.Warn("APP", "Сессия прервана пользователем (Ctrl+C)");
+                        SessionLog.Close();
+                    }
+                    catch { }
                     UiCore.ResetForExit();
                 }
             };
@@ -1322,12 +1328,18 @@ namespace DerrtyOptimizer
                 object bufLock = new object();
                 StringBuilder outBuf = new StringBuilder();
                 StringBuilder errBuf = new StringBuilder();
+                using (ManualResetEvent outEof = new ManualResetEvent(false))
+                using (ManualResetEvent errEof = new ManualResetEvent(false))
                 using (Process p = Process.Start(psi))
                 {
                     if (p == null) return "";
                     p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
                     {
-                        if (e.Data != null)
+                        if (e.Data == null)
+                        {
+                            try { outEof.Set(); } catch { }
+                        }
+                        else
                         {
                             lock (bufLock)
                             {
@@ -1337,7 +1349,11 @@ namespace DerrtyOptimizer
                     };
                     p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
                     {
-                        if (e.Data != null)
+                        if (e.Data == null)
+                        {
+                            try { errEof.Set(); } catch { }
+                        }
+                        else
                         {
                             lock (bufLock)
                             {
@@ -1361,8 +1377,20 @@ namespace DerrtyOptimizer
                         }
                     }
 
-                    p.WaitForExit();
                     exitCode = p.ExitCode;
+                    Stopwatch eofSw = Stopwatch.StartNew();
+                    bool gotOutEof = outEof.WaitOne(1500);
+                    int remMs = 1500 - (int)eofSw.ElapsedMilliseconds;
+                    if (remMs < 0) remMs = 0;
+                    bool gotErrEof = errEof.WaitOne(remMs);
+                    if (!gotOutEof)
+                    {
+                        try { p.CancelOutputRead(); } catch { }
+                    }
+                    if (!gotErrEof)
+                    {
+                        try { p.CancelErrorRead(); } catch { }
+                    }
                     lock (bufLock)
                     {
                         stdErr = errBuf.ToString();
@@ -1458,14 +1486,16 @@ namespace DerrtyOptimizer
                     RegistryValueKind kind = k.GetValueKind(name);
                     if (kind == RegistryValueKind.DWord)
                     {
+                        int dv = (v is int) ? (int)v : ((v is uint) ? unchecked((int)(uint)v) : Convert.ToInt32(v, CultureInfo.InvariantCulture));
                         kindStr = "DWord";
-                        valStr = Convert.ToInt32(v).ToString(CultureInfo.InvariantCulture);
+                        valStr = dv.ToString(CultureInfo.InvariantCulture);
                         return RegReadStatus.Found;
                     }
                     if (kind == RegistryValueKind.QWord)
                     {
+                        long qv = (v is long) ? (long)v : ((v is ulong) ? unchecked((long)(ulong)v) : Convert.ToInt64(v, CultureInfo.InvariantCulture));
                         kindStr = "QWord";
-                        valStr = Convert.ToInt64(v).ToString(CultureInfo.InvariantCulture);
+                        valStr = qv.ToString(CultureInfo.InvariantCulture);
                         return RegReadStatus.Found;
                     }
                     if (kind == RegistryValueKind.String || kind == RegistryValueKind.ExpandString)
@@ -1603,7 +1633,9 @@ namespace DerrtyOptimizer
                     if (k == null) return defVal;
                     object v = k.GetValue(name);
                     if (v == null) return defVal;
-                    return Convert.ToInt32(v);
+                    if (v is int) return (int)v;
+                    if (v is uint) return unchecked((int)(uint)v);
+                    return Convert.ToInt32(v, CultureInfo.InvariantCulture);
                 }
             }
             catch { return defVal; }

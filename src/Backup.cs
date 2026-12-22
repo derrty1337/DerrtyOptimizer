@@ -295,6 +295,12 @@ namespace DerrtyOptimizer
                     }
                 }
 
+                if (Directory.Exists(BackupPath))
+                {
+                    error = "путь файла бэкапа занят папкой";
+                    return false;
+                }
+
                 if (File.Exists(BackupPath))
                 {
                     if ((File.GetAttributes(BackupPath) & FileAttributes.ReparsePoint) != 0)
@@ -331,6 +337,8 @@ namespace DerrtyOptimizer
                 if (HasReparsePointInPath(BackupDir)) return false;
                 DirectorySecurity ds = Directory.GetAccessControl(BackupDir);
                 if (!IsPrivilegedSid(ds.GetOwner(typeof(SecurityIdentifier)))) return false;
+
+                if (Directory.Exists(BackupPath)) return false;
 
                 if (File.Exists(BackupPath))
                 {
@@ -425,6 +433,12 @@ namespace DerrtyOptimizer
                     }
                 }
 
+                if (Directory.Exists(filePath))
+                {
+                    error = "путь файла " + fileLabel + " занят папкой";
+                    return false;
+                }
+
                 if (File.Exists(filePath))
                 {
                     if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
@@ -461,6 +475,8 @@ namespace DerrtyOptimizer
                 if (HasReparsePointInPath(BackupDir)) return false;
                 DirectorySecurity ds = Directory.GetAccessControl(BackupDir);
                 if (!IsPrivilegedSid(ds.GetOwner(typeof(SecurityIdentifier)))) return false;
+
+                if (Directory.Exists(filePath)) return false;
 
                 if (File.Exists(filePath))
                 {
@@ -728,6 +744,114 @@ namespace DerrtyOptimizer
             return true;
         }
 
+        static bool IsValidBackupPowerValueToken(string token)
+        {
+            if (string.IsNullOrEmpty(token)) return false;
+            if (token == "SKIP" || token == "ABSENT") return true;
+            if (token.Length < 1 || token.Length > 8) return false;
+            uint parsed;
+            return uint.TryParse(token, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out parsed);
+        }
+
+        static bool IsValidBackupBase64(string payload)
+        {
+            if (payload == null) return false;
+            try
+            {
+                Convert.FromBase64String(payload);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static bool IsValidBackupDataRecord(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            string[] parts = line.Split('|');
+            if (parts[0] == "PWR")
+            {
+                if (parts.Length == 5)
+                {
+                    Guid g0, g1, g2;
+                    return Guid.TryParse(parts[1], out g0) &&
+                           Guid.TryParse(parts[2], out g1) &&
+                           Guid.TryParse(parts[3], out g2) &&
+                           IsValidBackupPowerValueToken(parts[4]);
+                }
+                if (parts.Length == 4)
+                {
+                    Guid g1, g2;
+                    return Guid.TryParse(parts[1], out g1) &&
+                           Guid.TryParse(parts[2], out g2) &&
+                           IsValidBackupPowerValueToken(parts[3]);
+                }
+                return false;
+            }
+            if (parts[0] == "REG")
+            {
+                if (parts.Length != 6) return false;
+                if (!IsValidBackupRegHiveTag(parts[1])) return false;
+                if (string.IsNullOrEmpty(parts[2]) || string.IsNullOrEmpty(parts[3])) return false;
+                string kind = parts[4];
+                string val = parts[5];
+                if (kind == "ABSENT" || kind == "SKIP")
+                {
+                    return val.Length == 0;
+                }
+                if (kind == "DWord")
+                {
+                    int iv;
+                    return int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iv);
+                }
+                if (kind == "QWord")
+                {
+                    long lv;
+                    return long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out lv);
+                }
+                if (kind == "StringB64" || kind == "ExpandStringB64" || kind == "BinaryB64")
+                {
+                    return IsValidBackupBase64(val);
+                }
+                return false;
+            }
+            if (parts[0] == "MSI")
+            {
+                if ((parts.Length != 4 && parts.Length != 6) || !IsValidMsiInstanceId(parts[1]))
+                    return false;
+                if (parts[2] != "ABSENT" && parts[2] != "0" && parts[2] != "1")
+                    return false;
+                if (parts[3] != "ABSENT")
+                {
+                    int prio;
+                    if (!int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out prio) || prio < 0 || prio > 3)
+                        return false;
+                }
+                if (parts.Length == 6)
+                {
+                    if (parts[4] != "ABSENT")
+                    {
+                        int pol;
+                        if (!int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out pol) || pol < 0)
+                            return false;
+                    }
+                    if (parts[5] != "ABSENT")
+                    {
+                        ulong mask;
+                        if (parts[5].Length < 1 || parts[5].Length > 16 ||
+                            !ulong.TryParse(parts[5], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out mask))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+
         static bool ValidateBackupFile(out string[] lines, out bool hasSha256, out string error)
         {
             return ValidateBackupFileAtPath(BackupPath, out lines, out hasSha256, out error);
@@ -740,7 +864,7 @@ namespace DerrtyOptimizer
             error = "";
             try
             {
-                if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+                if (string.IsNullOrEmpty(filePath) || Directory.Exists(filePath) || !File.Exists(filePath))
                 {
                     error = "файл бэкапа не найден";
                     return false;
@@ -750,6 +874,9 @@ namespace DerrtyOptimizer
                 int entries = 0;
                 int expectedCount = -1;
                 bool hasMeta = false;
+                bool hasScheme = false;
+                bool hasEnd = false;
+                bool hasCount = false;
                 string metaVersion = "";
                 string expectedSha = "";
                 List<string> hashLines = new List<string>();
@@ -759,33 +886,101 @@ namespace DerrtyOptimizer
                     string l = lines[i].Trim();
                     if (l.Length == 0) continue;
 
-                    if (l.StartsWith("META|"))
+                    if (hasEnd)
                     {
-                        hasMeta = true;
-                        metaVersion = l.Substring(5).Trim();
+                        error = "обнаружены данные после маркера END в файле бэкапа";
+                        return false;
                     }
-                    else if (l.StartsWith("SCHEME|"))
+
+                    if (l.StartsWith("META|", StringComparison.Ordinal))
                     {
+                        if (hasMeta || hasScheme || entries > 0)
+                        {
+                            error = "дублирующийся или смещённый заголовок META в файле бэкапа";
+                            return false;
+                        }
+                        metaVersion = l.Substring(5).Trim();
+                        if (!metaVersion.StartsWith("VERSION=", StringComparison.OrdinalIgnoreCase) ||
+                            metaVersion.Substring(8).Trim().Length == 0)
+                        {
+                            error = "некорректный заголовок META в файле бэкапа";
+                            return false;
+                        }
+                        hasMeta = true;
+                    }
+                    else if (l.StartsWith("SCHEME|", StringComparison.Ordinal))
+                    {
+                        if (!hasMeta || hasScheme)
+                        {
+                            error = "нарушена структура заголовка SCHEME в файле бэкапа";
+                            return false;
+                        }
+                        Guid schemeGuid;
+                        if (!Guid.TryParse(l.Substring(7).Trim(), out schemeGuid))
+                        {
+                            error = "повреждённый GUID схемы питания в файле бэкапа";
+                            return false;
+                        }
+                        hasScheme = true;
                         hashLines.Add(l);
                     }
-                    else if (l.StartsWith("REG|") || l.StartsWith("PWR|") || l.StartsWith("MSI|"))
+                    else if (l.StartsWith("REG|", StringComparison.Ordinal) ||
+                             l.StartsWith("PWR|", StringComparison.Ordinal) ||
+                             l.StartsWith("MSI|", StringComparison.Ordinal))
                     {
+                        if (!hasMeta || !IsValidBackupDataRecord(l))
+                        {
+                            error = "повреждённая запись в файле бэкапа";
+                            return false;
+                        }
                         entries++;
                         hashLines.Add(l);
                     }
-                    else if (l.StartsWith("END|"))
+                    else if (l.StartsWith("END|", StringComparison.Ordinal))
                     {
+                        if (!hasMeta)
+                        {
+                            error = "отсутствует заголовок META в файле бэкапа";
+                            return false;
+                        }
+                        hasEnd = true;
                         string[] endParts = l.Split('|');
+                        if (endParts.Length < 2)
+                        {
+                            error = "нарушена структура маркера END в файле бэкапа";
+                            return false;
+                        }
                         for (int k = 1; k < endParts.Length; k++)
                         {
-                            if (endParts[k].StartsWith("COUNT="))
+                            if (endParts[k].StartsWith("COUNT=", StringComparison.Ordinal))
                             {
-                                int.TryParse(endParts[k].Substring(6), NumberStyles.Integer, CultureInfo.InvariantCulture, out expectedCount);
+                                if (hasCount ||
+                                    !int.TryParse(endParts[k].Substring(6), NumberStyles.Integer, CultureInfo.InvariantCulture, out expectedCount))
+                                {
+                                    error = "некорректный счётчик COUNT в файле бэкапа";
+                                    return false;
+                                }
+                                hasCount = true;
                             }
-                            else if (endParts[k].StartsWith("SHA256="))
+                            else if (endParts[k].StartsWith("SHA256=", StringComparison.Ordinal))
                             {
+                                if (hasSha256)
+                                {
+                                    error = "дублирующееся поле SHA256 в файле бэкапа";
+                                    return false;
+                                }
                                 expectedSha = endParts[k].Substring(7).Trim();
+                                if (expectedSha.Length != 64)
+                                {
+                                    error = "некорректная контрольная сумма SHA-256";
+                                    return false;
+                                }
                                 hasSha256 = true;
+                            }
+                            else
+                            {
+                                error = "неизвестное поле в маркере END файла бэкапа";
+                                return false;
                             }
                         }
                     }
@@ -796,7 +991,7 @@ namespace DerrtyOptimizer
                     }
                 }
 
-                if (!hasMeta || expectedCount <= 0 || entries != expectedCount)
+                if (!hasMeta || !hasEnd || !hasCount || expectedCount <= 0 || entries != expectedCount)
                 {
                     error = "нарушена структура или счётчик записей";
                     return false;
@@ -1039,6 +1234,22 @@ namespace DerrtyOptimizer
             return EnsureMsiBackup(d, false, out error);
         }
 
+        static bool HasSixFieldMsiBackupRecord(string[] lines, string instanceId)
+        {
+            if (lines == null || string.IsNullOrEmpty(instanceId)) return false;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string l = lines[i].Trim();
+                if (!l.StartsWith("MSI|", StringComparison.Ordinal)) continue;
+                string[] parts = l.Split('|');
+                if (parts.Length == 6 && parts[1].Equals(instanceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         static bool EnsureMsiBackup(MsiDevice d, bool forAffinity, out string error)
         {
             error = "";
@@ -1047,7 +1258,20 @@ namespace DerrtyOptimizer
                 error = "некорректный идентификатор устройства";
                 return false;
             }
-            if (MsiBackupDone.Contains(d.InstanceId) && File.Exists(BackupPath)) return true;
+            if (MsiBackupDone.Contains(d.InstanceId))
+            {
+                string[] cachedLines;
+                bool cachedSha;
+                if (File.Exists(BackupPath) &&
+                    ValidateExistingBackupSecurity(out error) &&
+                    ValidateBackupFile(out cachedLines, out cachedSha, out error) &&
+                    HasSixFieldMsiBackupRecord(cachedLines, d.InstanceId))
+                {
+                    return true;
+                }
+                MsiBackupDone.Remove(d.InstanceId);
+                error = "";
+            }
 
             RefreshMsiState(d);
 
@@ -1154,11 +1378,13 @@ namespace DerrtyOptimizer
                         if (l.StartsWith("SCHEME|"))
                         {
                             Guid g;
-                            if (Guid.TryParse(l.Substring(7).Trim(), out g))
+                            if (!Guid.TryParse(l.Substring(7).Trim(), out g))
                             {
-                                legacyScheme = g;
-                                hasLegacyScheme = true;
+                                error = "повреждённый GUID схемы питания в существующем бэкапе";
+                                return false;
                             }
+                            legacyScheme = g;
+                            hasLegacyScheme = true;
                             break;
                         }
                     }
@@ -1168,6 +1394,12 @@ namespace DerrtyOptimizer
                         string l = existingLines[i].Trim();
                         if (l.Length == 0 || l.StartsWith("META|") || l.StartsWith("SCHEME|") || l.StartsWith("END|"))
                             continue;
+
+                        if (!IsValidBackupDataRecord(l))
+                        {
+                            error = "повреждённая запись в существующем бэкапе";
+                            return false;
+                        }
 
                         string[] parts = l.Split('|');
                         if (parts[0] == "PWR" && parts.Length == 5)
@@ -1224,6 +1456,11 @@ namespace DerrtyOptimizer
                                 dataLines.Add(l);
                                 entryCount++;
                             }
+                        }
+                        else
+                        {
+                            error = "повреждённая запись в существующем бэкапе";
+                            return false;
                         }
                     }
                 }
@@ -1406,6 +1643,14 @@ namespace DerrtyOptimizer
             string[] lines;
             bool hasSha;
             string vErr;
+
+            string secErr;
+            if (!ValidateExistingBackupSecurity(out secErr))
+            {
+                SessionLog.Error("BACKUP", "Откат остановлен: проверка безопасности бэкапа не пройдена (" + secErr + ")");
+                errors = 1;
+                return;
+            }
 
             if (!ValidateBackupFile(out lines, out hasSha, out vErr))
             {

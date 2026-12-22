@@ -293,6 +293,13 @@ namespace DerrtyOptimizer
             }
         }
 
+        private struct LogFileEntry
+        {
+            public string FullPath;
+            public string FileName;
+            public DateTime LastWriteUtc;
+        }
+
         private static void RotateOldLogsLocked()
         {
             if (string.IsNullOrEmpty(_logsDir) || !Directory.Exists(_logsDir)) return;
@@ -302,35 +309,41 @@ namespace DerrtyOptimizer
                 if (allLogs == null || allLogs.Length <= MAX_LOG_FILES) return;
 
                 string curFull = string.IsNullOrEmpty(_logFilePath) ? "" : Path.GetFullPath(_logFilePath);
-                List<string> oldLogs = new List<string>(allLogs.Length);
+                List<LogFileEntry> oldLogs = new List<LogFileEntry>(allLogs.Length);
                 for (int i = 0; i < allLogs.Length; i++)
                 {
                     try
                     {
                         string full = Path.GetFullPath(allLogs[i]);
+                        if (!full.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
                         if (curFull.Length > 0 && full.Equals(curFull, StringComparison.OrdinalIgnoreCase))
                         {
                             continue;
                         }
-                        oldLogs.Add(full);
+                        LogFileEntry entry = new LogFileEntry();
+                        entry.FullPath = full;
+                        entry.FileName = Path.GetFileName(full);
+                        entry.LastWriteUtc = SafeGetLastWriteUtc(full);
+                        oldLogs.Add(entry);
                     }
                     catch { }
                 }
 
                 if (oldLogs.Count <= MAX_LOG_FILES - 1) return;
 
-                oldLogs.Sort(delegate(string a, string b)
+                oldLogs.Sort(delegate(LogFileEntry a, LogFileEntry b)
                 {
-                    DateTime ta = SafeGetLastWriteUtc(a);
-                    DateTime tb = SafeGetLastWriteUtc(b);
-                    int cmp = tb.CompareTo(ta);
+                    int cmp = b.LastWriteUtc.CompareTo(a.LastWriteUtc);
                     if (cmp != 0) return cmp;
-                    return string.Compare(Path.GetFileName(b), Path.GetFileName(a), StringComparison.OrdinalIgnoreCase);
+                    return string.Compare(b.FileName, a.FileName, StringComparison.OrdinalIgnoreCase);
                 });
 
                 for (int i = MAX_LOG_FILES - 1; i < oldLogs.Count; i++)
                 {
-                    string target = oldLogs[i];
+                    string target = oldLogs[i].FullPath;
                     try
                     {
                         if ((File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)

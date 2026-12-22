@@ -1116,6 +1116,7 @@ namespace DerrtyOptimizer
                         continue;
                     }
 
+                    bool abortedReparse = false;
                     for (int i = 0; i < files.Length; i++)
                     {
                         try
@@ -1144,6 +1145,7 @@ namespace DerrtyOptimizer
                                 if (HasReparsePointInPath(curPath))
                                 {
                                     stats.SkippedReparse++;
+                                    abortedReparse = true;
                                     break;
                                 }
                                 if ((attrs & FileAttributes.ReadOnly) != 0)
@@ -1183,6 +1185,11 @@ namespace DerrtyOptimizer
                         {
                             stats.AccessErrors++;
                         }
+                    }
+
+                    if (abortedReparse)
+                    {
+                        continue;
                     }
 
                     if (!dryRun && entry.Depth > 0)
@@ -1247,7 +1254,7 @@ namespace DerrtyOptimizer
                 {
                     try
                     {
-                        if ((File.GetAttributes(curPath) & FileAttributes.ReparsePoint) != 0) continue;
+                        if (HasReparsePointInPath(curPath)) continue;
                         if (Directory.GetFiles(curPath).Length == 0 && Directory.GetDirectories(curPath).Length == 0)
                         {
                             DirectoryInfo di = new DirectoryInfo(curPath);
@@ -1538,22 +1545,22 @@ namespace DerrtyOptimizer
                     st.BranchExists = true;
 
                     object ackObj = k.GetValue("TcpAckFrequency", null);
-                    if (ackObj != null)
+                    if (ackObj != null && k.GetValueKind("TcpAckFrequency") == RegistryValueKind.DWord)
                     {
                         try
                         {
-                            st.AckFreq = Convert.ToInt32(ackObj);
+                            st.AckFreq = (ackObj is int) ? (int)ackObj : ((ackObj is uint) ? unchecked((int)(uint)ackObj) : Convert.ToInt32(ackObj, CultureInfo.InvariantCulture));
                             st.HasAckFreq = true;
                         }
                         catch { }
                     }
 
                     object ndObj = k.GetValue("TCPNoDelay", null);
-                    if (ndObj != null)
+                    if (ndObj != null && k.GetValueKind("TCPNoDelay") == RegistryValueKind.DWord)
                     {
                         try
                         {
-                            st.NoDelay = Convert.ToInt32(ndObj);
+                            st.NoDelay = (ndObj is int) ? (int)ndObj : ((ndObj is uint) ? unchecked((int)(uint)ndObj) : Convert.ToInt32(ndObj, CultureInfo.InvariantCulture));
                             st.HasNoDelay = true;
                         }
                         catch { }
@@ -1976,6 +1983,22 @@ namespace DerrtyOptimizer
             }
 
             string[] paramNames = new string[] { "TcpAckFrequency", "TCPNoDelay" };
+            bool[] hasOrigDw = new bool[2];
+            int[] origDwVals = new int[2];
+            for (int i = 0; i < paramNames.Length; i++)
+            {
+                string bKind, bData;
+                int parsedDw;
+                if (TryGetBackedUpRegEntry(RegistryHive.LocalMachine, nic.TcpInterfaceSubKey, paramNames[i], out bKind, out bData) &&
+                    bKind == "DWord" &&
+                    int.TryParse(bData, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedDw))
+                {
+                    hasOrigDw[i] = true;
+                    origDwVals[i] = parsedDw;
+                }
+            }
+            bool backupWasAlreadyOptimized = hasOrigDw[0] && origDwVals[0] == 1 && hasOrigDw[1] && origDwVals[1] == 1;
+
             int okCount = 0;
             bool hadAccessDenied = false;
             string lastErr = "";
@@ -1987,16 +2010,12 @@ namespace DerrtyOptimizer
                 for (int i = 0; i < paramNames.Length; i++)
                 {
                     string pName = paramNames[i];
-                    string bKind, bData;
                     int rc;
                     string wErr;
 
-                    int origDw;
-                    if (TryGetBackedUpRegEntry(RegistryHive.LocalMachine, nic.TcpInterfaceSubKey, pName, out bKind, out bData) &&
-                        bKind == "DWord" &&
-                        int.TryParse(bData, NumberStyles.Integer, CultureInfo.InvariantCulture, out origDw))
+                    if (!backupWasAlreadyOptimized && hasOrigDw[i])
                     {
-                        rc = WriteTcpDword(nic.TcpInterfaceSubKey, pName, origDw, out wErr);
+                        rc = WriteTcpDword(nic.TcpInterfaceSubKey, pName, origDwVals[i], out wErr);
                     }
                     else
                     {
